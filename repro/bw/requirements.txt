@@ -1,0 +1,12 @@
+# Thư viện Python cho BlackWidow (repo gốc không kèm file này). Cài vào venv $BW_VENV bằng repro/bw_install.sh.
+# 3 gói chính:
+selenium==3.141.0     # bản 3.x cuối; code dùng API mà Selenium 4 đã bỏ
+urllib3==1.26.20      # Selenium 3.141 hỏng với urllib3 2.x
+tldextract==3.1.2     # chỉ được import, không dùng (nên không tải danh sách tên miền từ mạng)
+# Gói phụ thuộc, khóa theo lần cài trên laptop 06/12/2026 (pip freeze):
+certifi==2026.11.20
+charset-normalizer==3.5.3
+filelock==3.19.1
+idna==3.20
+requests==2.32.5
+requests-file==3.0.1

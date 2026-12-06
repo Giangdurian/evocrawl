@@ -1,0 +1,109 @@
+diff -ruN a/Classes.py b/Classes.py
+--- a/Classes.py	2021-04-26 21:12:03.000000000 +0700
++++ b/Classes.py	2026-12-06 17:47:22.415373264 +0700
+@@ -961,6 +961,7 @@
+ 
+ 
+     def track_form(self, driver, vector_edge):
++        if repro_config().get("disable_detector"): return set()  # repro: tắt bộ dò lỗ hổng (theo dõi chuỗi đánh dấu chỉ phục vụ tấn công)
+         successful_xss = set()
+ 
+         graph = self.graph
+@@ -990,6 +991,7 @@
+ 
+ 
+     def path_attack_form(self, driver, vector_edge, check_edge=None):
++        if repro_config().get("disable_detector"): return set()  # repro: tắt bộ dò lỗ hổng (payload XSS vào form)
+ 
+         logging.info("ATTACKING VECTOR_EDGE: " + str(vector_edge))
+         successful_xss = set()
+@@ -1044,6 +1046,7 @@
+         return successful_xss
+ 
+     def attack_ui_form(self, driver, vector_edge):
++        if repro_config().get("disable_detector"): return set()  # repro: tắt bộ dò lỗ hổng (payload XSS vào ô nhập ngoài form)
+ 
+         successful_xss = set()
+         graph = self.graph
+@@ -1083,6 +1086,7 @@
+ 
+ 
+     def attack(self):
++        if repro_config().get("disable_detector"): return  # repro: tắt bộ dò lỗ hổng (vòng tấn công sau khi crawl xong)
+         driver = self.driver
+         successful_xss = set()
+ 
+@@ -1412,6 +1416,7 @@
+             logging.info("Found login form")
+             print("We want to test edge: ", edge)
+             new_form = set_form_values(set([login_form])).pop()
++            new_form = repro_set_login(new_form)  # repro: tài khoản cấu hình sẵn
+             try:
+                 print("Logging in")
+                 form_fill(driver, new_form)
+diff -ruN a/crawl.py b/crawl.py
+--- a/crawl.py	2021-04-26 21:12:03.000000000 +0700
++++ b/crawl.py	2026-12-06 17:47:22.415429400 +0700
+@@ -25,6 +25,16 @@
+ chrome_options.add_argument("--disable-web-security")
+ chrome_options.add_argument("--disable-xss-auditor")
+ 
++# repro: tham số Chrome thêm (headless...), Chrome for Testing cố định, hồ sơ Chrome riêng trong thư mục làm việc
++repro_cfg = repro_config()
++for arg in repro_cfg.get("chrome_args", []):
++    chrome_options.add_argument(arg)
++if repro_cfg.get("profile_in_workdir"):
++    chrome_options.add_argument("--user-data-dir=" + os.path.join(os.getcwd(), "chrome-profile"))
++if repro_cfg.get("chrome_binary"):
++    chrome_options.binary_location = repro_cfg["chrome_binary"]
++logging.info("repro config: %s" % json.dumps(repro_cfg))
++
+ # launch Chrome
+ driver = webdriver.Chrome(chrome_options = chrome_options)
+ 
+diff -ruN a/Functions.py b/Functions.py
+--- a/Functions.py	2021-04-26 21:12:03.000000000 +0700
++++ b/Functions.py	2026-12-06 17:47:22.414458781 +0700
+@@ -29,6 +29,30 @@
+ from extractors.Iframes import extract_iframes
+ 
+ 
++# ---- repro (evocrawl/repro/bw): cấu hình chạy, đọc từ file JSON do repro/bw_config.sh sinh ra ----
++# Đường dẫn file nằm trong biến môi trường BW_CONFIG. Không có biến này thì chạy y như bản gốc.
++_repro_cfg = None
++def repro_config():
++    global _repro_cfg
++    if _repro_cfg is None:
++        path = os.environ.get("BW_CONFIG")
++        _repro_cfg = json.load(open(path)) if path else {}
++    return _repro_cfg
++
++# repro: điền tài khoản cấu hình sẵn vào form đăng nhập (paper EvoCrawl §V.A: khai báo đăng nhập thủ công).
++# Bản gốc điền "jAEkPot" vào cả ô tên lẫn ô mật khẩu. Chỉ áp cho form mà find_login_form() tìm ra.
++def repro_set_login(form):
++    cfg = repro_config()
++    if "username" not in cfg:
++        return form
++    for el in form.inputs.values():
++        if el.itype == "password":
++            el.value = cfg["password"]
++        elif el.itype in ("text", "email"):
++            el.value = cfg["username"]
++    return form
++
++
+ # From: https://stackoverflow.com/a/47298910
+ def send(driver, cmd, params={}):
+   resource = "/session/%s/chromium/send_command_and_get_result" % driver.session_id
+@@ -290,6 +314,8 @@
+ 
+     # TODO: More general solutions ? e.g regex patterns, counts etc.
+     blacklisted_terms = []
++    # repro: từ khóa chặn giống EvoCrawl (heavy_pages + logout_keywords trong utils-evo/login_information.json)
++    blacklisted_terms.extend( repro_config().get("blacklisted_terms", []) )
+     # For example
+     # blacklisted_terms.extend( ["logout"] )
+     if blacklisted_terms:
+Binary files a/__pycache__/Classes.cpython-313.pyc and b/__pycache__/Classes.cpython-313.pyc differ
+Binary files a/__pycache__/crawl.cpython-313.pyc and b/__pycache__/crawl.cpython-313.pyc differ
+Binary files a/__pycache__/Functions.cpython-313.pyc and b/__pycache__/Functions.cpython-313.pyc differ

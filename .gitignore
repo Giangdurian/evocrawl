@@ -11,3 +11,10 @@ cov/*
 buffers/*
 package.json
 screenlog*
+# repro: dữ liệu các lượt chạy và file sinh ra khi chạy (không đưa lên git)
+evo-runs/
+bw-runs/
+results/
+.reset_state.json
+__pycache__/
+*.pyc

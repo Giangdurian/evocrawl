@@ -1,4 +1,7 @@
-FROM ubuntu/apache2:2.4-20.04_beta
+# repro (06/12/2026): đổi từ 2.4-20.04_beta vì ppa:ondrej/php đã bỏ Ubuntu 20.04 (0 gói); 22.04 vẫn có php7.4
+FROM ubuntu/apache2:2.4-22.04_beta
+# repro: tránh apt dừng lại hỏi (ví dụ tzdata) khi build
+ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update
 RUN apt -y install software-properties-common
 RUN add-apt-repository ppa:ondrej/php
