@@ -89,6 +89,15 @@ snapshot, R8 từ `events.jsonl`. Ghi nhận:
   (pgrep `simCrawler.sh` / `evoCrawler.sh`), áp dụng từ lượt sau. Thời lượng crawl trong phân tích lấy từ request
   đầu/cuối nên không bị ảnh hưởng.
 
+**Chạy thử trên máy A (Azure D4s_v4, 06/12/2026 14:48 → 15:10 UTC; trên laptop ở `results/smoke-a/`):** cùng quy trình
+(reset → EvoCrawl 10 phút → stop → archive → reset → BW 6 phút → archive), chạy liền bằng một script tạm ngoài repo;
+`fetch_results.sh evoa:evocrawl/results/smoke --all` OK; phân tích với múi giờ +0000 ra đúng giờ VN. Ghi nhận:
+- EvoCrawl 6185 / BW 5133 dòng ở phút 5 (laptop 6176 / 5412). Máy A gửi ít request hơn laptop trong cùng thời gian
+  (EvoCrawl 1080 so với 1387, BW 309 so với 508) → số liệu máy A không so trực tiếp với laptop, chỉ so trong máy A.
+- RAM máy đỉnh 3,1 GB / 15,6 GB, CPU trung bình 20% (EvoCrawl) và 48% (BW); R8: 1 vòng, 1 giây; không có bất thường.
+- BW đổi 14 cài đặt (laptop: 7), có cả ngôn ngữ (`id_ID`), múi giờ, `api_token`, `webhook_token`.
+- Lộ lỗi `stop.sh` trả mã 141 (xem Nhật ký lỗi) khi gọi từ script có `set -e`.
+
 ## Khác với README gốc (và lý do)
 
 | Chỗ | README gốc | Ở đây | Lý do |
@@ -130,6 +139,8 @@ snapshot, R8 từ `events.jsonl`. Ghi nhận:
 - 06/12/2026: `npm ls` trả mã 1 vì không có `package.json` (báo "extraneous" cho gói con) → bỏ qua mã lỗi, không phải lỗi thật.
 - 06/12/2026: kiểm tra `curl | grep -q` trong script báo lỗi giả (grep thoát sớm → curl SIGPIPE → `pipefail`)
   → thay bằng hàm `kanboard_up` trong `env.sh` (đọc hết trang rồi mới tìm).
+- 06/12/2026 (máy A): `stop.sh` trả mã 141 dù đã dừng xong (`status.sh | head -4`: `head` đóng ống → SIGPIPE, cộng `pipefail`)
+  → thêm `|| true`. Chỉ lộ ra khi gọi `stop.sh` từ script khác có `set -e`.
 - Cảnh báo vô hại khi chạy: Babel in nhiều dòng `"loose" option ...` (gói con Babel bản mới); npm báo
   `node-releases`, `proxy-agent` muốn Node mới hơn (chỉ là dữ liệu / tính năng pm2 không dùng);
   `rm: cannot remove '/tmp/kafka-logs/*'` ở lần chạy đầu (chưa có log Kafka cũ).

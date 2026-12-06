@@ -44,4 +44,5 @@ fi
 if [ "${1:-}" = "--containers" ]; then
   sg docker -c "docker stop $KANBOARD_CONT $MYSQL_CONT" && echo "Đã dừng container (chạy lại: bash repro/04_mysql_kanboard.sh)"
 fi
-bash "$(dirname "$0")/status.sh" | head -4
+# head đóng ống sau 4 dòng -> status.sh nhận SIGPIPE; với pipefail sẽ thành mã 141 dù đã dừng xong
+bash "$(dirname "$0")/status.sh" | head -4 || true
