@@ -1,6 +1,6 @@
-"""Viết metadata.json cho một archive (archive.sh gọi). Kế hoạch 5.3 bước 3, mục 6.0 R10.
+"""Writes metadata.json for an archive (called by archive.sh).
 
-Dùng:  python3 -I repro/archive_meta.py <thư_mục_archive> <thư_mục_lượt> <lần> <tên> <live|thư_mục_đã_lưu> [ghi chú]
+Usage:  python3 -I repro/archive_meta.py <archive_dir> <run_dir> <rep> <name> <live|saved_dir> [note]
 """
 import datetime, gzip, json, os, platform, re, socket, subprocess, sys, time
 
@@ -60,12 +60,12 @@ def main():
     if crawler == "blackwidow":
         end, end_src = read_int(os.path.join(run, "end_epoch")), "end_epoch (bw_stop.sh)"
     else:
-        end, end_src = read_int(os.path.join(run, "crawlers_stopped_epoch")), "crawlers_stopped_epoch (snapshot: pm2 hết online)"
+        end, end_src = read_int(os.path.join(run, "crawlers_stopped_epoch")), "crawlers_stopped_epoch (snapshot: pm2 no longer online)"
         if end is None:
             end, end_src = read_int(os.path.join(run, "stop_sh_epoch")), "stop_sh_epoch (stop.sh)"
     first, last, nreq = access_span(os.path.join(out, "server", "access.log.gz"))
 
-    # ---- máy ----
+    # ---- host ----
     cpu = None
     for line in (sh(["lscpu"]) or "").splitlines():
         if line.startswith("Model name:"):
@@ -84,12 +84,12 @@ def main():
     machine = {"hostname": socket.gethostname(), "cpu_model": cpu, "cpus": os.cpu_count(), "ram_gb": mem,
                "os": osname, "kernel": platform.release(), "tz": time.strftime("%Z %z"),
                "docker": sh(["docker", "version", "-f", "{{.Server.Version}}"]),
-               "note": "máy chạy archive.sh" + ("" if socket.gethostname() == rj.get("host") else
-                                                f" — KHÁC máy chạy lượt ({rj.get('host')})")}
+               "note": "host that ran archive.sh" + ("" if socket.gethostname() == rj.get("host") else
+                                                f"; differs from the run host ({rj.get('host')})")}
 
     versions = {k: os.environ.get(k) for k in ("NODE_VERSION", "PM2_VERSION", "CHROME_VERSION", "KAFKA_VERSION",
                                                "JRE_VERSION", "BW_COMMIT", "BW_PYTHON_VERSION", "SELENIUM_VERSION")}
-    # image Docker (id + digest kho) và PHP/Xdebug trong container: hai máy build image riêng thì so được ở đây
+    # Docker image ids and repo digests, PHP/Xdebug versions: lets images built on two hosts be compared
     kimg = os.environ.get("KANBOARD_IMAGE", "kanboard_cov_image")
     versions["images"] = {img: sh(["docker", "image", "inspect", "-f", "{{.Id}} {{range .RepoDigests}}{{.}} {{end}}", img])
                           for img in (kimg, "mysql:5.7-debian")}
@@ -102,18 +102,18 @@ def main():
            if os.path.exists(os.path.join(R, "git_status.txt")) else None,
            "files": "run/git_status.txt, run/git.diff"}
 
-    # ---- trạng thái sau reset ----
-    rs, rs_note = None, "không có .reset_state.json (lượt trước khi reset.sh ghi trạng thái ban đầu)"
+    # ---- state after reset ----
+    rs, rs_note = None, "no .reset_state.json (run predates reset state recording)"
     p = os.path.join(R, "reset_state.json")
     if os.path.exists(p):
         rs = json.load(open(p))
         t = rs.get("epoch", 0)
         if t > start or start - t > 6 * 3600:
-            rs_note = f"reset_state.json ghi lúc {iso(t, VN)}, không khớp giờ bắt đầu lượt -> có thể của lần reset khác"
+            rs_note = f"reset_state.json written at {iso(t, VN)}, does not fit the run start; may be from another reset"
         else:
-            rs_note = "khớp (reset trước khi bắt đầu lượt)"
+            rs_note = "matches (reset just before the run)"
 
-    # ---- sự cố + dữ liệu có/thiếu ----
+    # ---- incidents and missing data ----
     def jl(path):
         try:
             return [json.loads(l) for l in open(path) if l.strip()]
@@ -145,12 +145,12 @@ def main():
 
     missing = []
     if not snaps:
-        fb = " (có status_trace.txt thay thế một phần)" if os.path.exists(os.path.join(R, "status_trace.txt")) else ""
-        missing.append("snapshot.jsonl: R7/R10 theo thời gian chỉ dựng lại được một phần" + fb)
+        fb = " (status_trace.txt partly replaces it)" if os.path.exists(os.path.join(R, "status_trace.txt")) else ""
+        missing.append("snapshot.jsonl: R7/R10 over time only partly recoverable" + fb)
     if crawler == "evocrawl" and not events:
-        missing.append("events.jsonl: không có R8 (độ trễ vòng đọc binlog); R7 dựng lại từ ev.log")
+        missing.append("events.jsonl: no R8 (binlog round latency); R7 rebuilt from ev.log")
     if rj.get("reconstructed"):
-        missing.append("run.json dựng lại sau khi chạy: " + rj.get("reconstructed_note", ""))
+        missing.append("run.json reconstructed after the run: " + rj.get("reconstructed_note", ""))
 
     counts = {}
     try:
@@ -167,7 +167,7 @@ def main():
 
     meta = {
         "name": name, "app": rj["app"], "config": rj.get("config"), "crawler": crawler, "rep": int(rep),
-        "archived": both(int(time.time())), "archive_mode": "live (lấy trực tiếp từ container)" if mode == "live"
+        "archived": both(int(time.time())), "archive_mode": "live (from the containers)" if mode == "live"
         else f"from-saved: {mode}",
         "times": {"start": both(start), "end": both(end), "end_source": end_src, "planned_end": both(planned),
                   "planned_hours": rj.get("hours"), "wall_hours": round((end - start) / 3600, 3) if end else None,

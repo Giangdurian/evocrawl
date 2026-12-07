@@ -1,15 +1,15 @@
-"""Phân tích các lượt đã archive -> đủ R1–R11, F1, F2 của kế hoạch mục 6.0, ra report.md + CSV + PNG.
+"""Analyzes archived runs: metrics R1-R11 and figures F1, F2, written as report.md, CSV and PNG files.
 
-Dùng:  source repro/env.sh      (để có node 12 cho deduplicate.js của paper)
-       python3 -I repro/analysis/analyze.py results/kanboard-*-r[1-3]-* [--marks 8h,12h] [--out DIR]
-         --marks   mốc thời gian tính từ request đầu tiên của mỗi lượt (vd. 30m,8h,12h). Lượt ngắn hơn mốc -> bỏ
-                   khỏi mốc đó (không ngoại suy).
-         --step    bước của đường cong F1, phút (mặc định 10)
-         --window  cửa sổ ghép POST với lần ghi DB, giây (mặc định 1)
-         --out     thư mục kết quả (mặc định results/analysis-<app>-<thời điểm>)
-Mỗi lượt được tính lại từ archive; phần tốn thời gian (đọc coverage) lưu cache trong <archive>/analysis_cache/.
-So sánh nhiều lượt (mục 8 kế hoạch): trung bình ± độ lệch chuẩn (n-1); Welch t-test khi mỗi bên có >= 2 lượt;
-phân tách dòng (R2) tính cả hai cách: hợp các lượt, và trung bình theo từng cặp lượt.
+Usage:  source repro/env.sh      (node 12 for the paper's deduplicate.js)
+        python3 -I repro/analysis/analyze.py results/kanboard-*-r[1-3]-* [--marks 8h,12h] [--out DIR]
+          --marks   time marks from the first request of each run (e.g. 30m,8h,12h); runs shorter than a mark
+                    are left out of it (no extrapolation)
+          --step    F1 curve step in minutes (default 10)
+          --window  window for matching a POST with a DB write, seconds (default 1)
+          --out     output directory (default results/analysis-<app>-<time>)
+Each run is computed from its archive; the slow part (reading coverage) is cached in <archive>/analysis_cache/.
+Across runs: mean ± standard deviation (n-1); Welch's t-test when each side has >= 2 runs; the line split (R2)
+is computed both on the union of runs and as the mean over run pairs.
 """
 import argparse, csv, itertools, json, os, re, statistics, sys, time
 
@@ -19,7 +19,7 @@ import runs as R  # noqa: E402
 
 LABEL = {"evocrawl": "EvoCrawl", "nodt": "EvoCrawl-nodt", "bw": "BlackWidow"}
 ORDER = ["evocrawl", "nodt", "bw"]
-COLOR = {"evocrawl": "#257de0", "bw": "#f47230", "nodt": "#00b894"}   # 3 ô đầu bảng màu mẫu (đã kiểm mọi cặp)
+COLOR = {"evocrawl": "#257de0", "bw": "#f47230", "nodt": "#00b894"}   # first 3 slots of the reference palette (all pairs validated)
 TEXT, TEXT2, GRID, NEUTRAL = "#191919", "#666666", "#e6e6e6", "#b3b3b3"
 PAIRS = [("evocrawl", "bw"), ("evocrawl", "nodt")]
 PAPER = {"kanboard": {"R1": "EvoCrawl 15376, BlackWidow 5250 dòng (24h) -> +192% (Bảng VII); p = 0.000719 (Bảng III)",
@@ -32,7 +32,7 @@ PAPER = {"kanboard": {"R1": "EvoCrawl 15376, BlackWidow 5250 dòng (24h) -> +192
 def parse_mark(s):
     m = re.fullmatch(r"([\d.]+)\s*([mh])", s.strip())
     if not m:
-        raise SystemExit(f"Mốc không hợp lệ: {s} (vd. 30m, 8h)")
+        raise SystemExit(f"Invalid mark: {s} (e.g. 30m, 8h)")
     return int(float(m.group(1)) * (60 if m.group(2) == "m" else 3600))
 
 
@@ -99,9 +99,9 @@ def plot_curves(curves, out_png, title):
     ax.set_title(title, color=TEXT, fontsize=10, loc="left")
     ax.legend(frameon=False, fontsize=8, labelcolor=TEXT, loc="lower right")
     ax.margins(x=0.02)
-    ax.set_ylim(bottom=0)                  # gốc 0: không phóng đại chênh lệch
+    ax.set_ylim(bottom=0)                  # zero baseline, no exaggerated differences
     xmax = ax.get_xlim()[1]
-    ax.set_xlim(right=xmax * 1.12)          # chỗ cho nhãn ở cuối đường
+    ax.set_xlim(right=xmax * 1.12)          # room for end-of-line labels
     fig.tight_layout()
     fig.savefig(out_png)
     plt.close(fig)
@@ -152,7 +152,7 @@ def main():
     runs = [R.Run(p) for p in args.runs]
     apps = {r.app for r in runs}
     if len(apps) != 1:
-        raise SystemExit(f"Các lượt phải cùng app, đang có: {apps}")
+        raise SystemExit(f"All runs must be for the same app, got: {apps}")
     app = apps.pop()
     runs.sort(key=lambda r: (ORDER.index(r.config) if r.config in ORDER else 9, r.rep))
     groups = {c: [r for r in runs if r.config == c] for c in ORDER if any(r.config == c for r in runs)}
@@ -160,7 +160,7 @@ def main():
     out = args.out or os.path.join(os.environ.get("RESULTS_DIR", os.path.dirname(runs[0].path)),
                                    f"analysis-{app}-{time.strftime('%Y%m%d-%H%M')}")
     os.makedirs(out, exist_ok=True)
-    print(f"Phân tích {len(runs)} lượt ({app}) -> {out}", file=sys.stderr)
+    print(f"Analyzing {len(runs)} runs ({app}) -> {out}", file=sys.stderr)
     for r in runs:
         r.coverage()
 
@@ -295,6 +295,9 @@ def main():
         if fp is None:
             continue
         S["runs"][r.name]["R4_paper"] = fp
+        if isinstance(fp.get("error"), str):
+            rows.append([r.name, "–", fp["error"], "", "", "", ""])
+            continue
         for label, v in fp.items():
             if "error" in v:
                 rows.append([r.name, label, v["error"], "", "", "", ""])
@@ -359,7 +362,7 @@ def main():
             for row in tl["rows"]:
                 c = row.get("crawler", {})
                 if c.get("pm_explored") is None and c.get("esm_gen") is None:
-                    continue                    # dòng chụp trước khi crawler chạy
+                    continue                    # row taken before the crawler started
                 rows.append([round((row["t"] - r.t0) / 60, 1), c.get("pm_explored"), c.get("pm_queue"), c.get("esm_gen"),
                              c.get("esm_queue"), c.get("depmap_keys"), c.get("depmap_total"), c.get("fitness_max")])
             if rows:

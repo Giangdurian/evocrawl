@@ -1,9 +1,9 @@
-"""Đọc file mysqldump (.sql hoặc .sql.gz) mà không cần MySQL: tên cột lấy từ CREATE TABLE, hàng lấy từ INSERT INTO
-(cả kiểu nhiều hàng trên một dòng của mysqldump mặc định lẫn --skip-extended-insert).
+"""Reads a mysqldump file (.sql or .sql.gz) without MySQL: column names from CREATE TABLE, rows from INSERT INTO
+(both extended inserts and --skip-extended-insert).
 
-Dùng như thư viện:  load(path, only={"projects", "tasks"}) -> {bảng: {"cols": [...], "rows": [tuple, ...]}}
-Dùng dòng lệnh:
-  python3 -I sqldump.py kanboard.sql.gz --counts                       # số hàng mỗi bảng
+As a library:  load(path, only={"projects", "tasks"}) -> {table: {"cols": [...], "rows": [tuple, ...]}}
+Command line:
+  python3 -I sqldump.py kanboard.sql.gz --counts                       # rows per table
   python3 -I sqldump.py kanboard.sql.gz --table settings --cols option,value   # TSV
 """
 import argparse, gzip, re, sys

@@ -15,6 +15,7 @@ screenlog*
 evo-runs/
 bw-runs/
 results/
+campaign/
 .reset_state.json
 __pycache__/
 *.pyc

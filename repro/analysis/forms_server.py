@@ -1,18 +1,18 @@
-"""Đếm form submit thành công bằng phương pháp phía server (kế hoạch mục 6.3, mục 6.0 R4), dùng chung cho mọi crawler.
+"""Counts successful form submissions from the server side (R4), for any crawler.
 
-Form submit thành công = có request POST tới `action` của form, và trong [t, t + CỬA_SỔ] giây có lần ghi
-(INSERT/UPDATE/DELETE) vào một bảng không nằm trong danh sách bỏ qua (sessions đã bị bỏ khi rút gọn binlog).
-Kèm theo: lần ghi đó có chứa văn bản crawler điền không. Paper đếm theo thuộc tính `action` → in cả số action
-nguyên văn lẫn số action đã thay giá trị id/csrf bằng *.
+A successful submission is a POST to a form `action` followed within [t, t + WINDOW] seconds by an
+INSERT/UPDATE/DELETE on a table that is not skipped (sessions is already dropped from the binlog extract).
+Also reports whether that write contains crawler text. The paper counts by `action`, so both raw actions and
+actions with id/csrf values replaced by * are printed.
 
-Đầu vào: access log Apache (có thể .gz) và binlog_writes.tsv(.gz) do binlog_extract.py sinh ra.
-Hai nguồn cùng múi giờ (container dùng UTC), độ phân giải 1 giây.
-Dùng:  python3 -I forms_server.py access.log.gz binlog_writes.tsv.gz [--window 1] [--start EPOCH --minutes N]
+Input: Apache access log (optionally .gz) and binlog_writes.tsv(.gz) from binlog_extract.py.
+Both are in the same timezone (the container uses UTC), with 1 s resolution.
+Usage:  python3 -I forms_server.py access.log.gz binlog_writes.tsv.gz [--window 1] [--start EPOCH --minutes N]
 """
 import argparse, calendar, collections, gzip, re, time
 
 LOG = re.compile(r'\[(\d\d/\w{3}/\d{4}:\d\d:\d\d:\d\d) ([+-]\d{4})\] "(\w+) (\S+) [^"]*" (\d{3})')
-SKIP_ACTIONS = re.compile(r"controller=AuthController&action=check|wp-login\.php")   # đăng nhập: khai báo sẵn, không tính
+SKIP_ACTIONS = re.compile(r"controller=AuthController&action=check|wp-login\.php")   # login: configured, not counted
 ID_PARAM = re.compile(r"((?:^|[?&])(?:[a-z_]*_id|id|csrf_token|token|_wpnonce)=)[^&]*")
 
 
@@ -21,7 +21,7 @@ def _open(path):
 
 
 def parse_access(path):
-    """Trả về list (epoch, phương thức, url, mã) cho mọi request."""
+    """List of (epoch, method, url, status) for every request."""
     reqs = []
     with _open(path) as f:
         for line in f:
@@ -33,7 +33,7 @@ def parse_access(path):
 
 
 def load_writes(path):
-    """binlog_writes.tsv -> dict giây -> list (bảng, thao tác, có_chữ)."""
+    """binlog_writes.tsv -> dict second -> list of (table, op, has_text)."""
     writes = collections.defaultdict(list)
     with _open(path) as f:
         for line in f:
@@ -86,10 +86,10 @@ def main():
     ap.add_argument("--start", type=float); ap.add_argument("--minutes", type=float)
     args = ap.parse_args()
     r = compute(parse_access(args.access), load_writes(args.writes), args.window, args.start, args.minutes)
-    print(f"POST (không tính đăng nhập): {r['posts']} | action khác nhau: {r['actions']}")
-    print(f"Form thành công (có ghi DB ≤{args.window}s): {r['ok_raw']} action nguyên văn, {r['ok_norm']} sau khi bỏ id/csrf")
-    print(f"  trong đó lần ghi có văn bản crawler: {r['ok_text_raw']} nguyên văn, {r['ok_text_norm']} sau khi bỏ id/csrf")
-    print(f"\n{'POST':>5} {'ghi DB':>6} {'có chữ':>6}  action  -> bảng bị ghi")
+    print(f"POST (login excluded): {r['posts']} | distinct actions: {r['actions']}")
+    print(f"Successful forms (DB write within {args.window}s): {r['ok_raw']} raw actions, {r['ok_norm']} with id/csrf removed")
+    print(f"  with crawler text in the write: {r['ok_text_raw']} raw, {r['ok_text_norm']} with id/csrf removed")
+    print(f"\n{'POST':>5} {'write':>6} {'text':>6}  action  -> tables written")
     for u, a in sorted(r["per_action"].items(), key=lambda x: -x[1]["post"]):
         tabs = ", ".join(f"{k}×{v}" for k, v in sorted(a["tables"].items(), key=lambda x: -x[1])[:4])
         print(f"{a['post']:>5} {a['ok']:>6} {a['text']:>6}  {u[:95]}  -> {tabs}")

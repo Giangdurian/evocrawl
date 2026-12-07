@@ -1,20 +1,20 @@
-"""Bộ ghi thay đổi trạng thái EvoCrawl (kế hoạch 5.3 bước 2; mục 6.0 R7, R8). Chỉ đọc, không đụng crawler.
+"""Logs EvoCrawl state changes. Read only.
 
-Các file trạng thái của EvoCrawl bị ghi đè liên tục; script này kiểm thời điểm sửa (mtime) mỗi 0,5 giây và chỉ
-đọc lại file khi nó vừa đổi, rồi ghi 1 dòng JSON vào <lượt>/events.jsonl mỗi khi giá trị đổi:
-  flag      inputs_detection/data/a_flag.json: "waiting" (ESM nhờ đọc binlog) / "done" (bộ đọc xong).
-            ESM chỉ chờ tối đa 10 x 1 giây -> thời gian một vòng đọc = t(done) - t(waiting)  (R8).
-            rewrite = true: file được ghi lại nhưng trạng thái không đổi (vd. ESM ghi "waiting" khi vòng trước chưa xong).
-  ins       a_insertions.json: số giá trị đánh dấu PM / ESM đã thấy trong DB
-  gen       data/<app>/a_next_gen.json: thế hệ ESM
-  esm_page  trang đầu hàng đợi ESM (a_pqueue.json) + độ dài hàng đợi
-  esm_done  số trang ESM đã xử lý xong (a_ev_exploredpages.json)
-  depmap    a_dependantelements.json: số phần tử gây lộ / tổng phần tử bị lộ
-  fitness   a_new_seq_population.json: fitness lớn nhất của quần thể, số chuỗi
-  pm_page   trang PM đang ở (a_sim_crawler_cache.json) + số trang PM đã thăm
-File JSON đọc dở (đang bị ghi) thì bỏ qua, lần sau đọc lại. Crawler.sh xóa data/<app> lúc bắt đầu: file mất thì chờ.
-Kết thúc khi có <lượt>/snapshot.done hoặc <lượt>/snapshot.stop.
-Dùng:  python3 -I repro/watch_state.py <thư_mục_lượt> [--poll 0.5]
+The EvoCrawl state files are overwritten constantly. This script checks their mtime every 0.5 s, re-reads a file
+only when it changed, and appends a JSON line to <run>/events.jsonl whenever the value changes:
+  flag      inputs_detection/data/a_flag.json: "waiting" (ESM asks for a binlog read) / "done" (reader finished).
+            The ESM waits at most 10 x 1 s; one round = t(done) - t(waiting) (R8).
+            rewrite = true: the file was written again with the same status.
+  ins       a_insertions.json: PM / ESM marker values seen in the DB
+  gen       data/<app>/a_next_gen.json: ESM generation
+  esm_page  head of the ESM queue (a_pqueue.json) and queue length
+  esm_done  ESM pages finished (a_ev_exploredpages.json)
+  depmap    a_dependantelements.json: revealing elements / revealed elements
+  fitness   a_new_seq_population.json: best fitness and number of sequences
+  pm_page   current PM page (a_sim_crawler_cache.json) and PM pages visited
+Partially written JSON is skipped and read again later. Crawler.sh deletes data/<app> at start; missing files are
+waited for. Exits when <run>/snapshot.done or <run>/snapshot.stop exists.
+Usage:  python3 -I repro/watch_state.py <run_dir> [--poll 0.5]
 """
 import argparse, json, os, time
 
@@ -43,7 +43,7 @@ def main():
     D = os.path.join(EVO_ROOT, "data", app)
     I = os.path.join(EVO_ROOT, "inputs_detection", "data")
 
-    # tên sự kiện -> (file, hàm đọc giá trị); giá trị là dict, ghi khi khác lần trước
+    # event name -> (file, reader); values are dicts, logged when they differ from the last one
     def flag(p):
         return {"status": load(p).get("status")}
 
@@ -101,7 +101,7 @@ def main():
             try:
                 val = fn(path)
             except Exception:
-                continue                       # đang bị ghi dở: lần sau đọc lại (mt chưa cập nhật)
+                continue                       # partially written: retry next time (mt not updated)
             mt[kind] = key
             t = round(time.time(), 3)
             if val != last.get(kind):

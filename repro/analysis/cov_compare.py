@@ -1,12 +1,12 @@
-"""So sánh độ phủ mã giữa hai lượt chạy (kế hoạch mục 6.2), cùng cách trình bày Bảng VII của paper.
+"""Compares code coverage of two runs, in the style of the paper's Table VII.
 
-Đầu vào mỗi lượt: file coverages.tar.gz (tar của thư mục coverages/ trong container) hoặc thư mục coverages/.
-Mỗi request sinh 1 file coverage-<tên>-<microtime>.json = {file PHP: {dòng: giá trị}}; giá trị > 0 = đã chạy,
--1 = chưa chạy, -2 = code chết (collect.py của artifact tính mọi giá trị khác -1).
-Thời điểm request lấy từ microtime trong tên file. Cửa sổ thời gian tính từ request đầu tiên của mỗi lượt.
+Input per run: coverages.tar.gz (tar of the container's coverages/) or a coverages/ directory.
+Each request writes coverage-<name>-<microtime>.json = {PHP file: {line: value}}; value > 0 = executed,
+-1 = not executed, -2 = dead code (the artifact's collect.py counts every value other than -1).
+Request times come from the microtime in the file name. Windows start at the first request of each run.
 
-Dùng:  python3 -I cov_compare.py A.tar.gz B.tar.gz [--names EvoCrawl,BlackWidow] [--minutes 30] [--step 5]
-In ra: số request, số dòng, đường tăng độ phủ theo từng mốc, và A\\B, A∩B, B\\A.
+Usage:  python3 -I cov_compare.py A.tar.gz B.tar.gz [--names EvoCrawl,BlackWidow] [--minutes 30] [--step 5]
+Prints requests, lines, coverage growth per step, and A\\B, A∩B, B\\A.
 """
 import argparse, json, os, re, sys, tarfile
 
@@ -15,7 +15,7 @@ PREFIX = "/var/www/html"
 
 
 def iter_files(src):
-    """Trả về (tên, thời điểm, nội dung json) cho mỗi file coverage."""
+    """(name, time, json content) for each coverage file."""
     if os.path.isdir(src):
         for n in os.listdir(src):
             if n.endswith(".json"):
@@ -29,7 +29,7 @@ def iter_files(src):
 
 
 def load(src):
-    reqs = []   # (t, set dòng chạy, set dòng kiểu collect.py)
+    reqs = []   # (t, executed lines, collect.py-style lines)
     bad = 0
     for name, raw in iter_files(src):
         m = NAME_TS.search(name)
@@ -57,7 +57,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("a"); ap.add_argument("b")
     ap.add_argument("--names", default="A,B")
-    ap.add_argument("--minutes", type=float, default=None, help="chỉ tính N phút đầu của mỗi lượt")
+    ap.add_argument("--minutes", type=float, default=None, help="only the first N minutes of each run")
     ap.add_argument("--step", type=float, default=5)
     args = ap.parse_args()
     na, nb = args.names.split(",")
@@ -70,17 +70,17 @@ def main():
             reqs = [r for r in reqs if r[0] - t0 <= args.minutes * 60]
         runs[name] = (reqs, t0, bad)
 
-    print(f"Cửa sổ: {'%g phút đầu' % args.minutes if args.minutes else 'toàn bộ'} của mỗi lượt, tính từ request đầu tiên\n")
+    print(f"Window: {'first %g min' % args.minutes if args.minutes else 'whole run'} of each run, from the first request\n")
     sets = {}
     for name, (reqs, t0, bad) in runs.items():
         ex = set().union(*(r[1] for r in reqs)); col = set().union(*(r[2] for r in reqs))
         sets[name] = ex
         dur = (reqs[-1][0] - t0) / 60
         vendor = sum(1 for f, _ in ex if "/vendor/" in f)
-        print(f"{name:<11}: {len(reqs)} request trong {dur:.1f} phút (file lỗi {bad}) | dòng đã chạy {len(ex)} "
-              f"(ngoài vendor/ {len(ex) - vendor}) | kiểu collect.py {len(col)} | {len({f for f, _ in ex})} file PHP")
+        print(f"{name:<11}: {len(reqs)} requests in {dur:.1f} min (bad files {bad}) | executed lines {len(ex)} "
+              f"(outside vendor/ {len(ex) - vendor}) | collect.py-style {len(col)} | {len({f for f, _ in ex})} PHP files")
 
-    # Đường tăng độ phủ theo thời gian
+    # Coverage growth over time
     horizon = args.minutes or max((r[-1][0] - t0) / 60 for r, t0, _ in runs.values())
     marks = []
     t = args.step
@@ -88,8 +88,8 @@ def main():
         marks.append(t); t += args.step
     if not marks or marks[-1] < horizon:
         marks.append(horizon)
-    print("\nDòng đã chạy (cộng dồn) theo thời gian:")
-    print("phút      " + "".join(f"{m:>8g}" for m in marks))
+    print("\nExecuted lines (cumulative) over time:")
+    print("minute    " + "".join(f"{m:>8g}" for m in marks))
     for name, (reqs, t0, _) in runs.items():
         cur, row, i = set(), [], 0
         for mk in marks:
@@ -99,10 +99,10 @@ def main():
         print(f"{name:<10}" + "".join(f"{v:>8}" for v in row))
 
     A, B = sets[na], sets[nb]
-    print(f"\nKiểu Bảng VII (A = {na}, B = {nb}):")
-    print(f"  A\\B (chỉ {na}) = {len(A - B)} | A∩B = {len(A & B)} | B\\A (chỉ {nb}) = {len(B - A)}")
+    print(f"\nTable VII style (A = {na}, B = {nb}):")
+    print(f"  A\\B (only {na}) = {len(A - B)} | A∩B = {len(A & B)} | B\\A (only {nb}) = {len(B - A)}")
     if B:
-        print(f"  {na} so với {nb}: {len(A) / len(B) - 1:+.0%}")
+        print(f"  {na} vs {nb}: {len(A) / len(B) - 1:+.0%}")
 
 
 if __name__ == "__main__":

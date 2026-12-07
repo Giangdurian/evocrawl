@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Chuyển archive từ máy chạy về laptop rồi kiểm tổng kiểm (kế hoạch 5.3 bước 4). Với mỗi archive:
-#   1. kiểm bản ở nguồn là archive hoàn chỉnh (có SHA256SUMS + metadata.json, không phải thư mục .partial)
-#   2. rsync về <đích>/<tên>/ (đứt mạng thì chạy lại lệnh: rsync chép tiếp phần còn thiếu)
-#   3. sha256sum -c SHA256SUMS trên bản đã chép; khớp thì ghi dấu <đích>/.fetched/<tên>
-#   4. chỉ khi có --delete-remote: kiểm lại bản đã chép, so SHA256SUMS hai bên giống hệt, rồi mới xóa bản ở nguồn
-# Dùng:  bash repro/fetch_results.sh <nguồn> <tên>... [--dest DIR] [--delete-remote]
-#        bash repro/fetch_results.sh <nguồn> --all  [--dest DIR] [--delete-remote]
-#   nguồn: máy:đường_dẫn_results (ssh, vd. evoa:evocrawl/results) hoặc thư mục cục bộ
-#   tên  : vd. kanboard-evocrawl-r1-20261207
-#   --all: mọi archive hoàn chỉnh ở nguồn; archive đã lấy và kiểm rồi (dấu .fetched khớp SHA256SUMS ở nguồn) thì bỏ qua
-#   --dest mặc định $RESULTS_DIR của máy này
-# Một archive lỗi không chặn các archive khác; mã thoát 1 nếu có archive lỗi.
+# Copies archives from the run machine and verifies their checksums. For each archive:
+#   1. the source must be complete (SHA256SUMS and metadata.json, not a .partial directory)
+#   2. rsync to <dest>/<name>/ (after a network failure, re-run to resume)
+#   3. sha256sum -c SHA256SUMS on the copy; on success write the marker <dest>/.fetched/<name>
+#   4. only with --delete-remote: re-verify the copy, compare both SHA256SUMS, then delete the source
+# Usage:  bash repro/fetch_results.sh <source> <name>... [--dest DIR] [--delete-remote]
+#         bash repro/fetch_results.sh <source> --all  [--dest DIR] [--delete-remote]
+#   source: host:path (ssh, e.g. evoa:evocrawl/results) or a local directory
+#   name  : e.g. kanboard-evocrawl-r1-20261207
+#   --all : every complete archive at the source, skipping those already fetched and verified
+#   --dest: default $RESULTS_DIR
+# A failed archive does not stop the others; the exit code is 1 if any failed.
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 
@@ -27,7 +27,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$src" ] && { [ "$all" = 1 ] || [ ${#names[@]} -gt 0 ]; } || { sed -n '7,12p' "$0"; exit 1; }
-[ "$all" = 1 ] && [ ${#names[@]} -gt 0 ] && { echo "Dùng --all hoặc liệt kê tên, không dùng cả hai"; exit 1; }
+[ "$all" = 1 ] && [ ${#names[@]} -gt 0 ] && { echo "Use --all or list names, not both"; exit 1; }
 src=${src%/}
 
 if [[ "$src" == *:* ]]; then
@@ -35,60 +35,60 @@ if [[ "$src" == *:* ]]; then
   on_src() { ssh "$host" "$1"; }
   rsrc() { echo "$host:$base/$1/"; }
 else
-  [ -d "$src" ] || { echo "Không thấy thư mục $src"; exit 1; }
+  [ -d "$src" ] || { echo "Directory not found: $src"; exit 1; }
   src=$(readlink -f "$src"); base=$src
   on_src() { bash -c "$1"; }
   rsrc() { echo "$base/$1/"; }
-  [ "$(readlink -f "$dest")" != "$base" ] || { echo "Nguồn và đích trùng nhau"; exit 1; }
+  [ "$(readlink -f "$dest")" != "$base" ] || { echo "Source and destination are the same"; exit 1; }
 fi
-# Đường dẫn được ghép thẳng vào lệnh shell ở nguồn (ssh) -> chỉ cho phép ký tự an toàn
-[[ "$base" =~ $SAFE_RE ]] || { echo "Đường dẫn ở nguồn chỉ được chứa chữ, số, ~ _ . / -: $base"; exit 1; }
+# The path is pasted into a remote shell command, so only safe characters are allowed
+[[ "$base" =~ $SAFE_RE ]] || { echo "Source path may only contain letters, digits and ~ _ . / -: $base"; exit 1; }
 mkdir -p "$dest/.fetched"
 
 if [ "$all" = 1 ]; then
-  # thư mục có SHA256SUMS = archive.sh đã viết xong (.partial chưa có, và không khớp mẫu tên)
+  # SHA256SUMS present = archive.sh finished (.partial directories have none and do not match the name pattern)
   mapfile -t names < <(on_src "cd $base 2>/dev/null && ls -1d -- */SHA256SUMS 2>/dev/null" | sed 's#/SHA256SUMS$##' | grep -E "$NAME_RE" || true)
-  [ ${#names[@]} -gt 0 ] || { echo "Không có archive hoàn chỉnh nào ở $src"; exit 0; }
-  echo ">> ${#names[@]} archive ở nguồn: ${names[*]}"
+  [ ${#names[@]} -gt 0 ] || { echo "No complete archive in $src"; exit 0; }
+  echo ">> ${#names[@]} archives at the source: ${names[*]}"
 fi
 
 verify() { (cd "$dest/$1" && sha256sum -c --quiet SHA256SUMS); }
-prog=(); [ -t 1 ] && prog=(--info=progress2)   # thanh tiến độ chỉ khi chạy trong terminal
+prog=(); [ -t 1 ] && prog=(--info=progress2)   # progress bar only on a terminal
 
 fetch_one() {
   local name=$1 sp="$base/$1" rsum
-  [[ "$name" =~ $NAME_RE ]] || { echo "Tên archive không đúng mẫu <app>-<cấu hình>-r<lần>-<ngày>: $name"; return 1; }
+  [[ "$name" =~ $NAME_RE ]] || { echo "Archive name does not match <app>-<config>-r<N>-<date>: $name"; return 1; }
   echo "== $name"
   on_src "test -f $sp/SHA256SUMS && test -f $sp/metadata.json" \
-    || { echo "Nguồn chưa phải archive hoàn chỉnh (thiếu SHA256SUMS/metadata.json; còn .partial?)"; return 1; }
+    || { echo "Source is not a complete archive (no SHA256SUMS/metadata.json; still .partial?)"; return 1; }
   rsum=$(on_src "sha256sum < $sp/SHA256SUMS" | cut -d' ' -f1)
-  [ -n "$rsum" ] || { echo "Không đọc được SHA256SUMS ở nguồn"; return 1; }
+  [ -n "$rsum" ] || { echo "Cannot read SHA256SUMS at the source"; return 1; }
   if [ "$all" = 1 ] && [ "$(cat "$dest/.fetched/$name" 2>/dev/null)" = "$rsum" ] && [ -f "$dest/$name/SHA256SUMS" ]; then
-    echo "Đã lấy và kiểm trước đó: bỏ qua"
-    if [ "$del" = 1 ]; then verify "$name" || { echo "Bản ở laptop không còn khớp SHA256SUMS -> không xóa nguồn"; return 1; }; fi
+    echo "Already fetched and verified: skipped"
+    if [ "$del" = 1 ]; then verify "$name" || { echo "Local copy no longer matches SHA256SUMS: source not deleted"; return 1; }; fi
   else
     on_src "du -sh $sp" || true
     rsync -a --partial "${prog[@]}" "$(rsrc "$name")" "$dest/$name/"
     if ! verify "$name"; then
-      # rsync mặc định so kích thước + giờ sửa: file hỏng mà giữ nguyên hai thứ đó sẽ bị bỏ qua -> chép lại theo nội dung
-      echo ">> Có file sai: chép lại theo nội dung (rsync --checksum)"
+      # rsync compares size and mtime by default and would skip a corrupt file with both unchanged
+      echo ">> Checksum mismatch: copying again by content (rsync --checksum)"
       rsync -a --checksum --partial "$(rsrc "$name")" "$dest/$name/"
-      verify "$name" || { echo "SAI tổng kiểm sau khi chép lại: bản ở nguồn có thể đã hỏng; KHÔNG xóa bản ở nguồn"; return 1; }
+      verify "$name" || { echo "Checksum mismatch after re-copy: the source may be corrupt; source NOT deleted"; return 1; }
     fi
     echo "$rsum" > "$dest/.fetched/$name"
-    echo "OK: $(wc -l < "$dest/$name/SHA256SUMS") file khớp SHA256SUMS ($(du -sh "$dest/$name" | cut -f1))"
+    echo "OK: $(wc -l < "$dest/$name/SHA256SUMS") files match SHA256SUMS ($(du -sh "$dest/$name" | cut -f1))"
   fi
   if [ "$del" = 1 ]; then
     if on_src "cat $sp/SHA256SUMS" | cmp -s - "$dest/$name/SHA256SUMS"; then
-      on_src "rm -rf -- $sp" && echo ">> Đã xóa bản ở nguồn: $src/$name"
+      on_src "rm -rf -- $sp" && echo ">> Deleted source: $src/$name"
     else
-      echo "SHA256SUMS ở nguồn khác bản đã chép -> không xóa"; return 1
+      echo "SHA256SUMS differs between source and copy: not deleted"; return 1
     fi
   fi
 }
 
 fail=()
 for n in "${names[@]}"; do fetch_one "$n" || fail+=("$n"); done
-[ "$del" = 1 ] || echo "Bản ở nguồn giữ nguyên (thêm --delete-remote để xóa sau khi đã kiểm)"
-if [ ${#fail[@]} -gt 0 ]; then echo "!! Lỗi: ${fail[*]}"; exit 1; fi
-echo "Xong ${#names[@]} archive -> $dest"
+[ "$del" = 1 ] || echo "Source kept (use --delete-remote to delete after verification)"
+if [ ${#fail[@]} -gt 0 ]; then echo "!! Failed: ${fail[*]}"; exit 1; fi
+echo "Done: ${#names[@]} archives -> $dest"

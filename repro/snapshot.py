@@ -1,32 +1,32 @@
-"""Snapshot nền cho một lượt chạy (kế hoạch 5.3 bước 2; mục 6.0 R7, R10). Chỉ đọc, không đụng crawler.
+"""Background snapshot of a run. Read only.
 
-Mỗi --interval giây (mặc định $SNAPSHOT_INTERVAL = 300) ghi 1 dòng vào <lượt>/snapshot.jsonl (đầy đủ) và
-<lượt>/snapshot.csv (các cột chính):
-  - phía server: số file coverage + dung lượng, binlog (số file, byte), số bản ghi DB, access log (request, POST,
-    logout, 5xx), RAM/CPU của 2 container;
-  - máy: RAM dùng/còn, CPU trung bình cả máy trong khoảng vừa qua, load, ổ đĩa còn trống;
-  - EvoCrawl: trạng thái pm2 (online/restart/RAM/CPU cả cây), monit.py/bộ đọc binlog/Kafka còn sống không,
-    PM (trang đã thăm, hàng đợi, trang đang ở), ESM (thế hệ, trang đang xử lý, hàng đợi, DepMap, fitness),
-    giá trị đánh dấu đã vào DB, trạng thái a_flag.json;
-  - BlackWidow: mỗi tiến trình còn sống không, RAM/CPU, số bước get/form/event, URL GET khác nhau, lỗi,
-    cạnh còn lại trong đồ thị (đọc log qua repro/bw/bw_status.py, file trạng thái riêng .snapshot_state.json).
+Every --interval seconds (default $SNAPSHOT_INTERVAL = 300) appends a row to <run>/snapshot.jsonl (full) and
+<run>/snapshot.csv (main columns):
+  - server: coverage files and size, binlog files and bytes, DB row counts, access log (requests, POST,
+    logout, 5xx), RAM/CPU of both containers;
+  - host: RAM, mean CPU over the interval, load, free disk;
+  - EvoCrawl: pm2 status (online, restarts, RAM/CPU of the tree), whether monit.py, the binlog reader and Kafka
+    run, PM (pages visited, queue, current page), ESM (generation, page, queue, DepMap, fitness),
+    marker values found in the DB, a_flag.json;
+  - BlackWidow: per process alive, RAM/CPU, get/form/event steps, distinct GET URLs, errors, remaining graph
+    edges (from the logs via repro/bw/bw_status.py, state kept in .snapshot_state.json).
 
-Tự kết thúc (ghi snapshot.done):
-  - có file <lượt>/snapshot.stop (stop.sh tạo);
-  - EvoCrawl: pm2 đã từng online rồi không còn tiến trình nào online (kiểm 2 lần cách 20 giây; monit.py dừng crawler
-    bằng `pm2 stop` sau ITERATIONS x 10 phút) -> ghi crawlers_stopped_epoch;
-  - BlackWidow: có file end_epoch (bw_stop.sh ghi sau khi tắt hẳn).
-Ghi <lượt>/anomaly.json (không tự chuyển lượt, lịch 12 giờ giữ nguyên):
-  - EvoCrawl dừng trước giờ dự kiến (start + ITERATIONS x 600 giây) hoặc 15 phút vẫn chưa online;
-  - tiến trình BlackWidow thoát trước khi bw_stop.sh yêu cầu dừng: "tự kết thúc" nếu có graph_mathematica.txt và
-    mã thoát 0 (BW hết việc), ngược lại "crash" (kèm vài dòng cuối stdout.log).
-Dùng:  python3 -I repro/snapshot.py <thư_mục_lượt> [--interval 300] [--once]
+Stops (writes snapshot.done) when:
+  - <run>/snapshot.stop exists (created by stop.sh);
+  - EvoCrawl: pm2 was online and no process is online any more (checked twice 20 s apart; monit.py stops the
+    crawlers with `pm2 stop` after ITERATIONS x 10 min); writes crawlers_stopped_epoch;
+  - BlackWidow: end_epoch exists (written by bw_stop.sh).
+Writes <run>/anomaly.json (the schedule is not changed):
+  - EvoCrawl stopped before the planned end (start + ITERATIONS x 600 s) or not online after 15 min;
+  - a BlackWidow process exited before bw_stop.sh asked it to: "finished" if graph_mathematica.txt exists and
+    the exit code is 0 (no work left), otherwise "crash" (with the end of stdout.log).
+Usage:  python3 -I repro/snapshot.py <run_dir> [--interval 300] [--once]
 """
 import argparse, csv, datetime, json, os, re, shutil, subprocess, sys, time, traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "bw"))
-import bw_status  # noqa: E402  (mã của repro, không phải mã tải về)
+import bw_status  # noqa: E402  (part of repro, not downloaded code)
 
 EVO_ROOT = os.environ.get("EVO_ROOT", os.path.dirname(HERE))
 K = os.environ.get("KANBOARD_CONT", "kanboard_ins")
@@ -43,7 +43,7 @@ def sh(cmd, timeout=120):
 
 
 def dk(*args, timeout=120):
-    """docker, kể cả khi phiên hiện tại chưa nhận nhóm docker (khi đó đi qua sg docker)."""
+    """docker, through sg docker when the session is not yet in the docker group."""
     global _USE_SG
     if _USE_SG is None:
         _USE_SG = subprocess.run(["docker", "info"], capture_output=True).returncode != 0
@@ -63,7 +63,7 @@ def num(s):
             return None
 
 
-# ---------------------------------------------------------------- phía server + máy
+# ---------------------------------------------------------------- server and host
 def server(app):
     out = {}
     cov = dk("exec", K, "sh", "-c", "d=/var/www/codecoverage/coverages; "
@@ -144,8 +144,8 @@ def _lines(path):
         return None
 
 
-PM2_PAT = r"^PM2 v[0-9.]+: God Daemon"   # neo đầu dòng lệnh: không khớp nhầm shell có chữ "God Daemon"
-CRAWLER_PAT = r"^bash .*/crawl/(simCrawler|evoCrawler)\.sh$"   # vỏ bash mà pm2 chạy cho PM / ESM
+PM2_PAT = r"^PM2 v[0-9.]+: God Daemon"   # anchored, so shells mentioning "God Daemon" do not match
+CRAWLER_PAT = r"^bash .*/crawl/(simCrawler|evoCrawler)\.sh$"   # bash wrappers run by pm2 for PM / ESM
 
 
 def alive(pattern):
@@ -154,7 +154,7 @@ def alive(pattern):
 
 def evocrawl(app):
     out = {"pm2": {}}
-    if alive(PM2_PAT):        # không gọi `pm2 jlist` khi không có daemon: lệnh đó tự bật daemon mới
+    if alive(PM2_PAT):        # `pm2 jlist` would start a new daemon if none is running
         raw = sh(["pm2", "jlist"], timeout=60)
         try:
             procs = json.loads(raw) if raw else []
@@ -271,7 +271,7 @@ def add_anomaly(run, kind, detail):
     with open(path + ".tmp", "w") as f:
         json.dump(items, f, indent=1, ensure_ascii=False)
     os.replace(path + ".tmp", path)
-    print(f"{time.strftime('%F %T')} BẤT THƯỜNG {kind}: {detail}", flush=True)
+    print(f"{time.strftime('%F %T')} ANOMALY {kind}: {detail}", flush=True)
 
 
 def tail(path, n=8):
@@ -287,7 +287,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("run")
     ap.add_argument("--interval", type=int, default=int(os.environ.get("SNAPSHOT_INTERVAL", 300)))
-    ap.add_argument("--once", action="store_true", help="ghi 1 dòng rồi thoát (thử)")
+    ap.add_argument("--once", action="store_true", help="write one row and exit (test)")
     args = ap.parse_args()
     run = os.path.realpath(args.run)
     meta = json.load(open(os.path.join(run, "run.json")))
@@ -304,7 +304,7 @@ def main():
     mac = Machine()
     planned_end = meta.get("planned_end_epoch") or meta.get("deadline_epoch")
     seen_online, flagged, reason = False, set(), None
-    print(f"{time.strftime('%F %T')} snapshot {crawler} {os.path.basename(run)} mỗi {args.interval}s", flush=True)
+    print(f"{time.strftime('%F %T')} snapshot {crawler} {os.path.basename(run)} every {args.interval}s", flush=True)
 
     def take():
         row = {"t": int(time.time())}
@@ -338,7 +338,7 @@ def main():
             if pm2_online(row):
                 seen_online = True
             elif seen_online:
-                time.sleep(20)                          # tránh bắt nhầm lúc monit.py đang `pm2 restart`
+                time.sleep(20)                          # avoid catching a `pm2 restart` by monit.py
                 row = take()
                 if not pm2_online(row):
                     stopped = now
@@ -362,7 +362,7 @@ def main():
                         flagged.add(name)
                         natural = p.get("exit_code") == 0 and p.get("graph_written")
                         add_anomaly(run, "bw_process_exited_before_deadline",
-                                    {"proc": name, "kind": "tự kết thúc (hết việc)" if natural else "crash/không rõ",
+                                    {"proc": name, "kind": "finished (no work left)" if natural else "crash/unknown",
                                      "exit_code": p.get("exit_code"), "graph_mathematica": p.get("graph_written"),
                                      "edges": [p.get("edges_get"), p.get("edges_form"), p.get("edges_event")],
                                      "stdout_tail": tail(os.path.join(run, name, "stdout.log"))})
@@ -370,7 +370,7 @@ def main():
                     flagged.add("all")
                     add_anomaly(run, "bw_all_exited_before_deadline",
                                 {"minutes_before_deadline": round((meta["deadline_epoch"] - now) / 60, 1),
-                                 "note": "giữ nguyên lịch: bw_stop.sh vẫn dừng đúng giờ, lượt sau bắt đầu theo lịch"})
+                                 "note": "schedule unchanged: bw_stop.sh still stops at the deadline"})
         if reason or args.once:
             break
         nxt += args.interval
@@ -379,7 +379,7 @@ def main():
             if os.path.exists(os.path.join(run, "snapshot.stop")) or \
                (crawler != "evocrawl" and os.path.exists(os.path.join(run, "end_epoch"))):
                 break
-            # EvoCrawl: kiểm nhẹ mỗi 30 giây (pgrep, không gọi pm2) -> crawlers_stopped_epoch chính xác tới ~30 giây
+            # EvoCrawl: light check every 30 s (pgrep, no pm2 call), so crawlers_stopped_epoch is accurate to ~30 s
             k += 1
             if crawler == "evocrawl" and seen_online and k % 6 == 0 and not alive(CRAWLER_PAT):
                 break
@@ -387,7 +387,7 @@ def main():
     done = {"t": int(time.time()), "reason": reason or "once"}
     if not args.once:
         json.dump(done, open(os.path.join(run, "snapshot.done"), "w"))
-    print(f"{time.strftime('%F %T')} snapshot kết thúc: {done['reason']}", flush=True)
+    print(f"{time.strftime('%F %T')} snapshot finished: {done['reason']}", flush=True)
 
 
 if __name__ == "__main__":

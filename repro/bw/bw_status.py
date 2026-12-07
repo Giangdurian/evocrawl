@@ -1,9 +1,9 @@
-"""Tiến độ một lượt BlackWidow, chỉ đọc file (pid, logs/crawl-*.log, stdout.log, run.flag), không đụng vào BlackWidow.
+"""Progress of a BlackWidow run from its files (pid, logs/crawl-*.log, stdout.log, run.flag). Read only.
 
-BlackWidow không lưu đồ thị ra đĩa, nên tiến độ lấy từ log: mỗi bước nó ghi một dòng
-  "Crawl (edge): [get] URL_nguồn -(get None[False])-> [get] URL_đích"
-Đọc log theo kiểu nối tiếp (lưu vị trí đã đọc vào pN/.bw_status_state.json) để log nhiều GB vẫn nhanh.
-Dùng:  python3 -I repro/bw/bw_status.py <thư_mục_lượt> [--json]
+BlackWidow keeps its graph in memory, so progress comes from the log, one line per step:
+  "Crawl (edge): [get] SOURCE_URL -(get None[False])-> [get] TARGET_URL"
+The log is read incrementally (position kept in pN/.bw_status_state.json), so multi-GB logs stay fast.
+Usage:  python3 -I repro/bw/bw_status.py <run_dir> [--json]
 """
 import json, os, re, sys, time, glob, subprocess
 
@@ -42,8 +42,8 @@ def ticks(pids):
 
 
 def scan_log(pdir, state_name=".bw_status_state.json"):
-    """Đọc phần log mới từ lần trước; trả về bộ đếm tích lũy. Mỗi người đọc (bw_status.sh, snapshot.py) một
-    file trạng thái riêng để không đếm chồng."""
+    """Reads the log from the last position and returns cumulative counters. Each reader (bw_status.sh,
+    snapshot.py) keeps its own state file so nothing is counted twice."""
     logs = sorted(glob.glob(os.path.join(pdir, "logs", "crawl-*.log")), key=os.path.getmtime)
     st_path = os.path.join(pdir, state_name)
     try:
@@ -60,7 +60,7 @@ def scan_log(pdir, state_name=".bw_status_state.json"):
     with open(log, "rb") as f:
         f.seek(st["offset"])
         data = f.read()
-    cut = data.rfind(b"\n") + 1          # chỉ xử lý tới dòng hoàn chỉnh cuối cùng
+    cut = data.rfind(b"\n") + 1          # up to the last complete line
     for raw in data[:cut].split(b"\n"):
         line = raw.decode("utf-8", "replace")
         m = TS.match(line)
@@ -122,13 +122,13 @@ def collect(run, state_name=".bw_status_state.json"):
             p["flag"] = "?"
         p["log"] = scan_log(pdir, state_name)
         try:
-            p["exit_code"] = int(open(os.path.join(pdir, "exit_code")).read())   # chỉ có khi python tự thoát
+            p["exit_code"] = int(open(os.path.join(pdir, "exit_code")).read())   # only when python exited by itself
         except Exception:
             p["exit_code"] = None
-        p["graph_written"] = os.path.exists(os.path.join(pdir, "graph_mathematica.txt"))  # BW tự kết thúc
+        p["graph_written"] = os.path.exists(os.path.join(pdir, "graph_mathematica.txt"))  # BW finished by itself
         p.update(tail_stdout(pdir))
         procs.append(p)
-    # CPU tức thời: lấy mẫu 1 giây
+    # current CPU: 1 s sample
     t0 = {p["name"]: ticks(p["pids"]) for p in procs}
     time.sleep(1)
     hz = os.sysconf("SC_CLK_TCK")
@@ -142,7 +142,7 @@ def main():
     meta, procs = collect(run)
     now = time.time()
     ended = os.path.exists(os.path.join(run, "end_epoch"))
-    if "--json" in sys.argv:      # cho script snapshot sau này
+    if "--json" in sys.argv:
         out = []
         for p in procs:
             lg = dict(p["log"] or {})
@@ -154,8 +154,8 @@ def main():
         return
     el = (now - meta["start_epoch"]) / 60
     left = (meta["deadline_epoch"] - now) / 60
-    print(f"== BlackWidow {os.path.basename(run)} ({meta['app']}) | {time.strftime('%F %T')} | đã chạy {el:.1f} phút | "
-          + ("ĐÃ DỪNG" if ended else f"tự dừng sau {left:.1f} phút"))
+    print(f"== BlackWidow {os.path.basename(run)} ({meta['app']}) | {time.strftime('%F %T')} | elapsed {el:.1f} min | "
+          + ("STOPPED" if ended else f"stops in {left:.1f} min"))
     sets = []
     for p in procs:
         lg = p["log"] or {}
@@ -164,19 +164,19 @@ def main():
         if lg.get("last_ts"):
             t = time.mktime(time.strptime(lg["last_ts"], "%Y-%m-%d:%H:%M:%S"))
             age = f"{now - t:.0f} s"
-        state = f"chạy pid {p['pid']}" if p["alive"] else "ĐÃ THOÁT"
-        print(f"{p['name']:<5}: {state} | RAM cả cây {p['rss_mb']:.0f} MB | CPU {p['cpu_pct']:.0f}% | "
-              f"log {lg.get('log_bytes', 0) / 1e6:.1f} MB, dòng cuối cách {age} | run.flag={p['flag']}")
-        print(f"       bước đã đi {sum(e.values())} ({', '.join(f'{k} {v}' for k, v in sorted(e.items())) or '-'}) | "
-              f"URL GET khác nhau {len(lg.get('get_urls', []))} | đăng nhập lại {lg.get('logins', 0)} | "
-              f"lỗi {lg.get('errors', 0)} (lỗi vòng ngoài {lg.get('toplevel', 0)})")
+        state = f"running pid {p['pid']}" if p["alive"] else "EXITED"
+        print(f"{p['name']:<5}: {state} | tree RAM {p['rss_mb']:.0f} MB | CPU {p['cpu_pct']:.0f}% | "
+              f"log {lg.get('log_bytes', 0) / 1e6:.1f} MB, last line {age} ago | run.flag={p['flag']}")
+        print(f"       steps {sum(e.values())} ({', '.join(f'{k} {v}' for k, v in sorted(e.items())) or '-'}) | "
+              f"distinct GET URLs {len(lg.get('get_urls', []))} | re-logins {lg.get('logins', 0)} | "
+              f"errors {lg.get('errors', 0)} (top-level {lg.get('toplevel', 0)})")
         todo = p["todo"]
-        print(f"       còn trong đồ thị: GET {todo[0]} | FORM {todo[1]} | EVENT {todo[2]}" if todo else
-              "       còn trong đồ thị: ?")
+        print(f"       left in graph: GET {todo[0]} | FORM {todo[1]} | EVENT {todo[2]}" if todo else
+              "       left in graph: ?")
         sets.append(set(lg.get("get_urls", [])))
     if len(sets) >= 2:
         both = set.intersection(*sets); allu = set.union(*sets)
-        print(f"Trùng : {len(both)} / {len(allu)} URL GET có ở mọi tiến trình (seed ngẫu nhiên cố định = 6)")
+        print(f"Shared: {len(both)} / {len(allu)} GET URLs seen by every process (fixed random seed 6)")
 
 
 if __name__ == "__main__":

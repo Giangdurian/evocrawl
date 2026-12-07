@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# Bước 3: cài các gói npm vào evocrawl/node_modules bằng Node 12. Không cần sudo.
-# Danh sách theo README, thêm 2 gói README không ghi nhưng evolutionarycrawler.js import trực tiếp:
-#   async (L17: import { seq } from 'async')  và  lodash (L18: import { round } from 'lodash').
-# Theo README chúng "tình cờ" có nhờ pm2 cài cục bộ / TestCafe; ở đây pm2 cài global nên ghi rõ ra.
+# npm packages in evocrawl/node_modules (Node 12).
+# async and lodash are not in the README but evolutionarycrawler.js imports them; the original setup
+# gets them indirectly through a local pm2 install.
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 cd "$EVO_ROOT"
 
-[ "$(node -v 2>/dev/null)" = "v$NODE_VERSION" ] || { echo "Chưa có Node $NODE_VERSION: chạy repro/02_tools.sh trước"; exit 1; }
+[ "$(node -v 2>/dev/null)" = "v$NODE_VERSION" ] || { echo "Node $NODE_VERSION not found: run repro/02_tools.sh first"; exit 1; }
 
 npm install --no-fund --no-audit \
   ./testcafe-current.tgz \
@@ -18,10 +17,9 @@ npm install --no-fund --no-audit \
   async@3 \
   lodash@4
 
-# Ghi lại phiên bản thực tế đã cài (để cài y hệt trên cloud).
-# Không có package.json nên npm 6 báo "extraneous" cho gói con và trả mã 1: bỏ qua, không phải lỗi.
-# Bỏ dòng đầu (đường dẫn thư mục, khác nhau giữa các máy) để file chỉ đổi khi phiên bản gói đổi.
+# Record installed versions. Without package.json npm 6 exits 1 ("extraneous"); not an error.
+# The first line (install path) is dropped so the file only changes when versions change.
 npm ls --depth=0 2>/dev/null | tail -n +2 | tee "$EVO_ROOT/repro/npm-versions.txt" || true
 
-echo "== TestCafe thấy những trình duyệt nào (cần có 'chrome'):"
+echo "== Browsers found by TestCafe (needs 'chrome'):"
 node node_modules/testcafe/bin/testcafe.js --list-browsers

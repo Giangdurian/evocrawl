@@ -1,8 +1,8 @@
-"""Số liệu của MỘT lượt đã archive (results/<app>-<cấu hình>-r<lần>-<ngày>/), dùng cho analyze.py.
+"""Metrics of ONE archived run (results/<app>-<config>-r<N>-<date>/), used by analyze.py.
 
-Chỉ đọc archive; kết quả trung gian tốn thời gian (tập dòng phủ kèm thời điểm thấy lần đầu) lưu vào
-<archive>/analysis_cache/ (không nằm trong SHA256SUMS, xóa được, tự tính lại khi coverages.tar.gz đổi).
-Mốc thời gian: t0 = request đầu tiên của lượt (file coverage sớm nhất), mọi mốc 8h/12h tính từ t0 (kế hoạch 4.1).
+Reads the archive only. Slow intermediate results (covered lines with the time each was first seen) are cached in
+<archive>/analysis_cache/ (not in SHA256SUMS, safe to delete, rebuilt when coverages.tar.gz changes).
+Time marks: t0 = first request of the run (earliest coverage file); all marks (8h, 12h, ...) count from t0.
 """
 import bisect, calendar, collections, gzip, io, json, math, os, re, shutil, statistics, subprocess, sys, tarfile, tempfile, time
 
@@ -15,14 +15,14 @@ NAME_TS = re.compile(r"-(\d+(?:\.\d+)?)\.json$")
 PREFIX = "/var/www/html/"
 INF = float("inf")
 
-# Bản ghi đếm cho R5: bảng -> (cột tên/tiêu đề, cột thời điểm tạo hoặc None)
+# Records counted for R5: table -> (name/title column, creation time column or None)
 RECORDS = {"kanboard": {"projects": ("name", "last_modified"), "tasks": ("title", "date_creation"),
                         "subtasks": ("title", None), "comments": ("comment", "date_creation")},
            "wordpress": {"wp_posts": ("post_title", None), "wp_comments": ("comment_content", None)}}
 
 
 def who(text, app):
-    """Module nào điền văn bản này: PM (s<app[:2]>…), ESM (e<app[:2]>…), BlackWidow (jAEkPot…)."""
+    """Which module filled in this text: PM (s<app[:2]>…), ESM (e<app[:2]>…), BlackWidow (jAEkPot…)."""
     t = (text or "").lower()
     pre = app[:2]
     if re.search(rf"\bs{pre}\d", t) or t.startswith("s" + pre):
@@ -61,7 +61,7 @@ class Run:
 
     # ------------------------------------------------------------ coverage (R1, R2, F1, R11)
     def coverage(self):
-        """-> dict: t0, t_last, n_files, bad, times (list), first (dict (file, dòng) -> [t_chạy, t_collect])."""
+        """-> dict: t0, t_last, n_files, bad, times (list), first (dict (file, line) -> [t_exec, t_collect])."""
         if self._cov:
             return self._cov
         src = self.f("server", "coverages.tar.gz")
@@ -80,7 +80,7 @@ class Run:
                         times = [float(x) for x in ft]
                     self._cov = dict(head, times=times, first=first)
                     return self._cov
-        print(f"  [{self.name}] đọc coverages.tar.gz ({st.st_size / 1e6:.0f} MB nén) — chỉ lần đầu, sau đó dùng cache",
+        print(f"  [{self.name}] reading coverages.tar.gz ({st.st_size / 1e6:.0f} MB compressed), cached afterwards",
               file=sys.stderr, flush=True)
         first, times, bad = {}, [], 0
         t_start = time.time()
@@ -123,7 +123,7 @@ class Run:
                 fh.write(f"{fl}\t{ln}\t{'' if te == INF else te}\t{'' if tc == INF else tc}\n")
         with gzip.open(os.path.join(self.cache, "cov_times.txt.gz"), "wt") as ft:
             ft.write("".join(f"{t}\n" for t in times))
-        print(f"  [{self.name}] {len(times)} file coverage, {len(first)} dòng, {time.time() - t_start:.0f} s",
+        print(f"  [{self.name}] {len(times)} coverage files, {len(first)} lines, {time.time() - t_start:.0f} s",
               file=sys.stderr, flush=True)
         self._cov = dict(head, times=times, first=first)
         return self._cov
@@ -138,18 +138,18 @@ class Run:
         return c["t_last"] - c["t0"]
 
     def covers(self, mark_s):
-        """Lượt có kéo dài tới mốc này không (dung sai 2 phút: request cuối có thể sớm hơn giờ dừng một chút)."""
+        """Whether the run reaches this mark (2 min tolerance: the last request can come slightly before the stop)."""
         return mark_s <= self.length_s + 120
 
     def lines_at(self, mark_s, kind="exec", vendor=True):
-        """Tập dòng phủ trong [t0, t0 + mark]. kind: exec (giá trị > 0) | collect (khác -1, như collect.py)."""
+        """Lines covered in [t0, t0 + mark]. kind: exec (value > 0) | collect (value != -1, as collect.py)."""
         c = self.coverage()
         lim = c["t0"] + mark_s
         i = 0 if kind == "exec" else 1
         return {k for k, v in c["first"].items() if v[i] <= lim and (vendor or "vendor/" not in k[0])}
 
     def curve(self, step_s, until_s):
-        """Số dòng (> 0) tích lũy theo thời gian: list (phút, số dòng)."""
+        """Cumulative covered lines (> 0) over time: list of (minute, lines)."""
         c = self.coverage()
         ts = sorted(v[0] - c["t0"] for v in c["first"].values() if v[0] != INF)
         out, k = [], 0
@@ -170,7 +170,7 @@ class Run:
         return self._writes
 
     def write_rows(self):
-        """Mọi dòng binlog_writes: dict t, op, table, has_text, tokens, c1, c2, w1, w2 (+ dòng #)."""
+        """All binlog_writes rows: dicts t, op, table, has_text, tokens, c1, c2, w1, w2 (plus # lines)."""
         rows, tail = [], {}
         with gzip.open(self.f("server", "binlog_writes.tsv.gz"), "rt", errors="replace") as fh:
             for line in fh:
@@ -193,7 +193,7 @@ class Run:
         return self._dump
 
     def client_member(self, tarname, suffix):
-        """Đọc 1 file trong client/<tarname> (tên kết thúc bằng suffix) -> bytes hoặc None."""
+        """Reads one member of client/<tarname> whose name ends with suffix -> bytes or None."""
         p = self.f("client", tarname)
         if not os.path.exists(p):
             return None
@@ -217,9 +217,9 @@ class Run:
             return {}
 
     def forms_paper(self):
-        """Cách của paper (chỉ EvoCrawl): parse.py + deduplicate.js chạy trong thư mục tạm.
-        a) insertions gốc (a_insertions.json của bộ đọc, chỉ đọc file binlog CUỐI mỗi vòng)
-        b) insertions tính lại từ toàn bộ binlog (dòng #all_tokens của binlog_writes)."""
+        """The paper's method (EvoCrawl only): parse.py + deduplicate.js in a temporary directory, with
+        a) the reader's own a_insertions.json (it only decodes the LAST binlog file each round)
+        b) insertions recomputed from the whole binlog (#all_tokens line of binlog_writes)."""
         if self.crawler != "evocrawl":
             return None
         node = shutil.which("node")
@@ -227,7 +227,7 @@ class Run:
         dedup_js = os.path.join(EVO_ROOT, "inputs_detection", "deduplicate.js")
         rnd = os.path.join(EVO_ROOT, "inputs_detection", "randoms.json")
         if not (node and os.path.exists(parse_py) and os.path.exists(dedup_js)):
-            return {"error": "thiếu node hoặc inputs_detection/parse.py, deduplicate.js"}
+            return {"error": "node or inputs_detection/parse.py, deduplicate.js not found"}
         app, pre = self.app, self.app[:2]
         sim = self.client_member(f"data_{app}.tar.gz", "/a_sim_form_texts.json")
         ev = self.client_member(f"data_{app}.tar.gz", "/a_ev_form_texts.json")
@@ -238,7 +238,7 @@ class Run:
         out = {}
         for label, ins in (("insertions_goc", json.loads(orig) if orig else None), ("insertions_binlog_day_du", full)):
             if ins is None:
-                out[label] = {"error": "không có a_insertions.json"}
+                out[label] = {"error": "no a_insertions.json"}
                 continue
             with tempfile.TemporaryDirectory() as d:
                 os.makedirs(f"{d}/data/{app}")
@@ -266,7 +266,7 @@ class Run:
                 out[label] = res
         return out
 
-    # ------------------------------------------------------------ R5 bản ghi
+    # ------------------------------------------------------------ R5 records
     def records(self):
         d = self.dump()
         rows, _ = self.write_rows()
@@ -283,10 +283,10 @@ class Run:
                           "examples": [str(x.get(name_col))[:40] for x in items[:5]]}
         return res
 
-    # ------------------------------------------------------------ R6 cài đặt
+    # ------------------------------------------------------------ R6 settings
     def settings_changes(self):
-        """Cài đặt có giá trị cuối khác giá trị đầu lượt. Giá trị đầu: run/reset_state.json nếu có, nếu không thì ảnh
-        trước (w2) của lần UPDATE đầu tiên trong binlog; hàng INSERT không có ảnh trước = cài đặt mới."""
+        """Settings whose final value differs from the initial one. Initial value: run/reset_state.json if present,
+        otherwise the before image (w2) of the first UPDATE in the binlog; an INSERT without before image = new setting."""
         rows, _ = self.write_rows()
         final = {}
         p = self.f("server", "settings.tsv")
@@ -296,7 +296,8 @@ class Run:
                 final[k] = v
         initial, src = None, "ảnh trước trong binlog"
         rs = self.f("run", "reset_state.json")
-        if os.path.exists(rs) and "khớp" in (self.meta.get("reset_state_note") or ""):
+        note = self.meta.get("reset_state_note") or ""
+        if os.path.exists(rs) and ("matches" in note or "khớp" in note):   # "khớp": archives made before 2026-12-07
             initial, src = json.load(open(rs)).get("settings"), "reset_state.json"
         first_before, first_change, writes = {}, {}, collections.Counter()
         for r in rows:
@@ -323,7 +324,7 @@ class Run:
                         "crawler_text": who(b, self.app) != "khác"})
         return {"source_initial": src, "changes": out}
 
-    # ------------------------------------------------------------ R7 hành vi ESM (EvoCrawl)
+    # ------------------------------------------------------------ R7 ESM behaviour (EvoCrawl)
     def esm_pages(self):
         raw = self.client_member(f"data_{self.app}.tar.gz", "/ev.log")
         if raw is None:
@@ -358,7 +359,7 @@ class Run:
                 continue
             want_url = False
             if cur is None:
-                # lần nạp cache lúc khởi động (trước trang đầu tiên) là bình thường, chỉ đếm khi đã có trang
+                # a cache load at startup (before the first page) is normal; count only later ones
                 if "Loaded cache successfully" in msg and pages:
                     restarts += 1
                 continue
@@ -385,7 +386,7 @@ class Run:
         return {"pages": pages, "esm_resumes": restarts}
 
     def timeline(self):
-        """Chuỗi theo thời gian cho R7/R10: từ snapshot.jsonl; nếu không có thì đọc status_trace.txt."""
+        """Time series for R7/R10 from snapshot.jsonl, else from status_trace.txt (older runs, Vietnamese status.sh output)."""
         snaps = []
         p = self.f("run", "snapshot.jsonl")
         if os.path.exists(p):
@@ -440,13 +441,13 @@ class Run:
                     mac["ram_used_mb"] = round(float(mm.group(1)) * 1024)
         return {"source": "status_trace.txt (lượt chưa có snapshot)", "rows": rows}
 
-    # ------------------------------------------------------------ R8 vòng đọc binlog
+    # ------------------------------------------------------------ R8 binlog rounds
     def binlog_rounds(self):
         p = self.f("run", "events.jsonl")
         if not os.path.exists(p):
             return None
         ev = [json.loads(l) for l in open(p) if l.strip()]
-        # Bộ đọc tự ghi "waiting" lúc khởi động rồi tự trả lời -> bỏ các vòng trước khi ESM có trang đầu tiên
+        # The reader writes "waiting" at startup and answers it itself, so rounds before the first ESM page are skipped
         esm_start = next((e["t"] for e in ev if e.get("kind") == "esm_page" and e.get("page")), None)
         rounds, pending, overwritten, unanswered, skipped = [], None, 0, 0, 0
         for e in ev:
@@ -467,7 +468,7 @@ class Run:
                 rounds.append((pending, e["t"] - pending))
                 pending = None
         if pending is not None:
-            unanswered += 1                    # vòng còn treo khi lượt kết thúc
+            unanswered += 1                    # round still open when the run ended
         d = [x[1] for x in rounds]
         return {"rounds": len(d), "over_10s": sum(1 for x in d if x > 10),
                 "median_s": round(statistics.median(d), 2) if d else None, "max_s": round(max(d), 2) if d else None,
@@ -529,7 +530,7 @@ class Run:
                          "new_get_url_last_min": round((max(d["url_first"].values()) - self.t0) / 60, 1) if d["url_first"] else None}
         return res
 
-    # ------------------------------------------------------------ R10 môi trường, R11 dữ liệu thô
+    # ------------------------------------------------------------ R10 environment, R11 raw data
     def environment(self):
         tl = self.timeline()
         rows = tl["rows"]
@@ -568,8 +569,8 @@ class Run:
 
 
 def paper_normalize(url, app, randoms):
-    """Chuẩn hóa action giống deduplicate.js của paper: thay giá trị các tham số trong randoms.json[app]
-    và giá trị chứa jk/api/s<app[:2]>/e<app[:2]>, cùng thành phần đường dẫn là số."""
+    """Normalizes an action like the paper's deduplicate.js: replaces values of the parameters in randoms.json[app],
+    values containing jk/api/s<app[:2]>/e<app[:2]>, and numeric path segments."""
     marks = ["jk", "api", "s" + app[:2], "e" + app[:2]]
     url = re.sub(r"^https?://[^/]+", "", url)
     frag = url.split("#", 1)

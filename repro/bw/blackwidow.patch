@@ -5,7 +5,7 @@ diff -ruN a/Classes.py b/Classes.py
  
  
      def track_form(self, driver, vector_edge):
-+        if repro_config().get("disable_detector"): return set()  # repro: tắt bộ dò lỗ hổng (theo dõi chuỗi đánh dấu chỉ phục vụ tấn công)
++        if repro_config().get("disable_detector"): return set()  # repro: detector disabled (marker tracking only serves attacks)
          successful_xss = set()
  
          graph = self.graph
@@ -13,7 +13,7 @@ diff -ruN a/Classes.py b/Classes.py
  
  
      def path_attack_form(self, driver, vector_edge, check_edge=None):
-+        if repro_config().get("disable_detector"): return set()  # repro: tắt bộ dò lỗ hổng (payload XSS vào form)
++        if repro_config().get("disable_detector"): return set()  # repro: detector disabled (XSS payloads in forms)
  
          logging.info("ATTACKING VECTOR_EDGE: " + str(vector_edge))
          successful_xss = set()
@@ -21,7 +21,7 @@ diff -ruN a/Classes.py b/Classes.py
          return successful_xss
  
      def attack_ui_form(self, driver, vector_edge):
-+        if repro_config().get("disable_detector"): return set()  # repro: tắt bộ dò lỗ hổng (payload XSS vào ô nhập ngoài form)
++        if repro_config().get("disable_detector"): return set()  # repro: detector disabled (XSS payloads in inputs outside forms)
  
          successful_xss = set()
          graph = self.graph
@@ -29,7 +29,7 @@ diff -ruN a/Classes.py b/Classes.py
  
  
      def attack(self):
-+        if repro_config().get("disable_detector"): return  # repro: tắt bộ dò lỗ hổng (vòng tấn công sau khi crawl xong)
++        if repro_config().get("disable_detector"): return  # repro: detector disabled (attack phase after crawling)
          driver = self.driver
          successful_xss = set()
  
@@ -37,7 +37,7 @@ diff -ruN a/Classes.py b/Classes.py
              logging.info("Found login form")
              print("We want to test edge: ", edge)
              new_form = set_form_values(set([login_form])).pop()
-+            new_form = repro_set_login(new_form)  # repro: tài khoản cấu hình sẵn
++            new_form = repro_set_login(new_form)  # repro: configured account
              try:
                  print("Logging in")
                  form_fill(driver, new_form)
@@ -48,7 +48,7 @@ diff -ruN a/crawl.py b/crawl.py
  chrome_options.add_argument("--disable-web-security")
  chrome_options.add_argument("--disable-xss-auditor")
  
-+# repro: tham số Chrome thêm (headless...), Chrome for Testing cố định, hồ sơ Chrome riêng trong thư mục làm việc
++# repro: extra Chrome flags (headless), pinned Chrome for Testing, separate profile in the working directory
 +repro_cfg = repro_config()
 +for arg in repro_cfg.get("chrome_args", []):
 +    chrome_options.add_argument(arg)
@@ -68,8 +68,8 @@ diff -ruN a/Functions.py b/Functions.py
  from extractors.Iframes import extract_iframes
  
  
-+# ---- repro (evocrawl/repro/bw): cấu hình chạy, đọc từ file JSON do repro/bw_config.sh sinh ra ----
-+# Đường dẫn file nằm trong biến môi trường BW_CONFIG. Không có biến này thì chạy y như bản gốc.
++# ---- repro (evocrawl/repro/bw): run configuration from the JSON written by repro/bw_config.sh ----
++# Path in the BW_CONFIG environment variable. Without it the crawler behaves as the original.
 +_repro_cfg = None
 +def repro_config():
 +    global _repro_cfg
@@ -78,8 +78,8 @@ diff -ruN a/Functions.py b/Functions.py
 +        _repro_cfg = json.load(open(path)) if path else {}
 +    return _repro_cfg
 +
-+# repro: điền tài khoản cấu hình sẵn vào form đăng nhập (paper EvoCrawl §V.A: khai báo đăng nhập thủ công).
-+# Bản gốc điền "jAEkPot" vào cả ô tên lẫn ô mật khẩu. Chỉ áp cho form mà find_login_form() tìm ra.
++# repro: fill the configured account into the login form (EvoCrawl paper, Section V.A: manual login setup).
++# The original fills "jAEkPot" into both fields. Only applies to forms found by find_login_form().
 +def repro_set_login(form):
 +    cfg = repro_config()
 +    if "username" not in cfg:
@@ -99,7 +99,7 @@ diff -ruN a/Functions.py b/Functions.py
  
      # TODO: More general solutions ? e.g regex patterns, counts etc.
      blacklisted_terms = []
-+    # repro: từ khóa chặn giống EvoCrawl (heavy_pages + logout_keywords trong utils-evo/login_information.json)
++    # repro: same blocked terms as EvoCrawl (heavy_pages + logout_keywords in utils-evo/login_information.json)
 +    blacklisted_terms.extend( repro_config().get("blacklisted_terms", []) )
      # For example
      # blacklisted_terms.extend( ["logout"] )

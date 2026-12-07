@@ -1,21 +1,21 @@
-"""Rút gọn binlog MySQL đã giải mã thành bảng TSV các lần ghi (dùng cho R4 form, R5 bản ghi, R6 cài đặt).
+"""Reduces a decoded MySQL binlog to a TSV of writes (for R4 forms, R5 records, R6 settings).
 
-Đầu vào (stdin): mysqlbinlog --base64-output=decode-rows -v mysql-bin.0*
-Đầu ra (stdout), mỗi dòng một hàng bị ghi:
-  epoch  thao_tác  bảng  có_chữ_crawler  token  c1  c2  w1  w2
-  - thao_tác: INSERT / UPDATE / DELETE
-  - có_chữ_crawler: 1 nếu ảnh SAU khi ghi (phần SET) chứa văn bản crawler điền
+Input (stdin): mysqlbinlog --base64-output=decode-rows -v mysql-bin.0*
+Output (stdout), one line per written row:
+  epoch  op  table  has_crawler_text  tokens  c1  c2  w1  w2
+  - op: INSERT / UPDATE / DELETE
+  - has_crawler_text: 1 if the after image (SET part) contains text filled in by a crawler
     (EvoCrawl: s<app[:2]>###### / e<app[:2]>######; BlackWidow: jAEkPot..., jaekpot@localhost.com)
-  - token: các token khớp (cách nhau dấu phẩy)
-  - c1, c2: giá trị 2 cột đầu của ảnh sau (DELETE: ảnh trước). Kanboard: settings = (option, value),
-    projects = (id, name), tasks = (id, title). Cắt 200 ký tự.
-  - w1, w2: 2 cột đầu của ảnh trước (chỉ UPDATE) -> biết cài đặt nào thật sự đổi giá trị (R6)
-Bỏ bảng trong --skip (mặc định sessions: Kanboard ghi session mỗi request), nhưng vẫn quét token trong đó.
-Hai dòng cuối:
-  "#skipped <bảng>=<số>"
-  "#all_tokens tok,tok,..."  mọi token EvoCrawl (s<app[:2]>/e<app[:2]> + >= 3 chữ số) ở BẤT KỲ đâu trong binlog,
-                             kể cả bảng bị bỏ: giống cách bộ đọc gốc (extract_injected_inputs.py) quét cả file.
-Dùng:  mysqlbinlog ... | python3 -I binlog_extract.py --app kanboard | gzip > binlog_writes.tsv.gz
+  - tokens: matching tokens, comma separated
+  - c1, c2: first two columns of the after image (DELETE: before image). Kanboard: settings = (option, value),
+    projects = (id, name), tasks = (id, title). Cut to 200 characters.
+  - w1, w2: first two columns of the before image (UPDATE only), to see which settings really changed (R6)
+Tables in --skip (default sessions: Kanboard writes the session on every request) are dropped but still scanned.
+Last two lines:
+  "#skipped <table>=<count>"
+  "#all_tokens tok,tok,..."  every EvoCrawl token (s<app[:2]>/e<app[:2]> + >= 3 digits) anywhere in the binlog,
+                             skipped tables included, as the original reader (extract_injected_inputs.py) scans it.
+Usage:  mysqlbinlog ... | python3 -I binlog_extract.py --app kanboard | gzip > binlog_writes.tsv.gz
 """
 import argparse, calendar, re, sys, time, collections
 
@@ -38,7 +38,7 @@ def main():
     args = ap.parse_args()
     pre = args.app[:2]
     token_re = re.compile(rf"(?:s|e){pre}\d{{6}}|(?i:jaekpot)[A-Za-z@.]*")
-    evo_re = re.compile(rf"[se]{pre}\d{{3,}}")      # bộ đọc gốc: chữ thường, đếm mọi số chữ số; parse.py bỏ token < 6 ký tự
+    evo_re = re.compile(rf"[se]{pre}\d{{3,}}")      # as the original reader (lower case, any digit count); parse.py drops tokens < 6 chars
     all_tokens = set()
     skip = set(args.skip.split(","))
     skipped = collections.Counter()
@@ -81,11 +81,11 @@ def main():
         if s == "### WHERE":
             cur[3] = "where"; continue
         if s == "### SET":
-            cur[6] = cur[4]; cur[3] = "set"; cur[4] = {}; continue   # UPDATE: WHERE = ảnh trước, SET = ảnh sau
+            cur[6] = cur[4]; cur[3] = "set"; cur[4] = {}; continue   # UPDATE: WHERE = before image, SET = after image
         m = COL.match(line)
         if m:
             idx = int(m.group(1))
-            use = cur[3] in ("set", "where")       # WHERE của UPDATE được chuyển sang before khi gặp SET
+            use = cur[3] in ("set", "where")       # the UPDATE's WHERE moves to before when SET appears
             if use and idx <= 2:
                 cur[4][idx] = clean(m.group(2))
             if cur[3] == "set":

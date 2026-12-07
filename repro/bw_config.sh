@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Sinh file cấu hình cho BlackWidow đã vá: $BW_RUNS/config-<app>.json (bản vá đọc qua biến BW_CONFIG).
-# Mọi giá trị lấy từ utils-evo/login_information.json, tức là GIỐNG EvoCrawl:
-#   - URL bắt đầu    = login_information.json[<app>]
-#   - tài khoản      = "crawler" / "password"  (EvoCrawl MODE=0 đăng nhập bằng đúng cặp này)
-#   - từ khóa chặn   = heavy_pages + logout_keywords (so khớp chuỗi con, phân biệt hoa thường, như check_url_keywords)
-#   - tắt bộ dò lỗ hổng (paper §V.A)
-# Dùng:  bash repro/bw_config.sh [app]      (mặc định $APP)
+# Writes $BW_RUNS/config-<app>.json for the patched BlackWidow (read through BW_CONFIG).
+# Values come from utils-evo/login_information.json, as for EvoCrawl:
+#   start URL = login_information.json[<app>], account = "crawler" / "password",
+#   blocked URL terms = heavy_pages + logout_keywords (substring match, as in check_url_keywords),
+#   vulnerability detector disabled (paper, Section V.A).
+# Usage:  bash repro/bw_config.sh [app]      (default $APP)
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 app="${1:-$APP}"
@@ -18,7 +17,7 @@ src, app, out, chrome, chrome_args = sys.argv[1:]
 li = json.load(open(src))
 terms = []
 for t in li["heavy_pages"] + li["logout_keywords"]:
-    if t not in terms:          # bỏ trùng, giữ thứ tự
+    if t not in terms:          # dedupe, keep order
         terms.append(t)
 cfg = {
     "app": app,
@@ -32,7 +31,7 @@ cfg = {
     "profile_in_workdir": True,
 }
 json.dump(cfg, open(out, "w"), indent=1, ensure_ascii=False)
-print(f"Đã ghi {out}")
-print(f"  start_url {cfg['start_url']} | tài khoản {cfg['username']} | {len(terms)} từ khóa chặn | "
-      f"tắt bộ dò: {cfg['disable_detector']} | chrome_args {cfg['chrome_args']}")
+print(f"Wrote {out}")
+print(f"  start_url {cfg['start_url']} | user {cfg['username']} | {len(terms)} blocked terms | "
+      f"detector disabled: {cfg['disable_detector']} | chrome_args {cfg['chrome_args']}")
 EOF
