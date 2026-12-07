@@ -3,6 +3,7 @@
 #   1. the source must be complete (SHA256SUMS and metadata.json, not a .partial directory)
 #   2. rsync to <dest>/<name>/ (after a network failure, re-run to resume)
 #   3. sha256sum -c SHA256SUMS on the copy; on success write the marker <dest>/.fetched/<name>
+#      (refuses to write into an existing <dest>/<name> that came from a different archive)
 #   4. only with --delete-remote: re-verify the copy, compare both SHA256SUMS, then delete the source
 # Usage:  bash repro/fetch_results.sh <source> <name>... [--dest DIR] [--delete-remote]
 #         bash repro/fetch_results.sh <source> --all  [--dest DIR] [--delete-remote]
@@ -26,7 +27,7 @@ while [ $# -gt 0 ]; do
     *) if [ -z "$src" ]; then src=$1; else names+=("$1"); fi; shift ;;
   esac
 done
-[ -n "$src" ] && { [ "$all" = 1 ] || [ ${#names[@]} -gt 0 ]; } || { sed -n '7,12p' "$0"; exit 1; }
+[ -n "$src" ] && { [ "$all" = 1 ] || [ ${#names[@]} -gt 0 ]; } || { sed -n '8,13p' "$0"; exit 1; }
 [ "$all" = 1 ] && [ ${#names[@]} -gt 0 ] && { echo "Use --all or list names, not both"; exit 1; }
 src=${src%/}
 
@@ -43,7 +44,7 @@ else
 fi
 # The path is pasted into a remote shell command, so only safe characters are allowed
 [[ "$base" =~ $SAFE_RE ]] || { echo "Source path may only contain letters, digits and ~ _ . / -: $base"; exit 1; }
-mkdir -p "$dest/.fetched"
+mkdir -p "$dest/.fetched" "$dest/.fetching"
 
 if [ "$all" = 1 ]; then
   # SHA256SUMS present = archive.sh finished (.partial directories have none and do not match the name pattern)
@@ -67,6 +68,12 @@ fetch_one() {
     echo "Already fetched and verified: skipped"
     if [ "$del" = 1 ]; then verify "$name" || { echo "Local copy no longer matches SHA256SUMS: source not deleted"; return 1; }; fi
   else
+    # An existing copy must be this same archive (finished or interrupted fetch), never another one
+    if [ -e "$dest/$name" ] && [ "$(cat "$dest/.fetched/$name" 2>/dev/null)" != "$rsum" ] \
+       && [ "$(cat "$dest/.fetching/$name" 2>/dev/null)" != "$rsum" ]; then
+      echo "$dest/$name exists and is not a copy of this archive: not overwritten (use another --dest)"; return 1
+    fi
+    echo "$rsum" > "$dest/.fetching/$name"
     on_src "du -sh $sp" || true
     rsync -a --partial "${prog[@]}" "$(rsrc "$name")" "$dest/$name/"
     if ! verify "$name"; then
@@ -75,7 +82,7 @@ fetch_one() {
       rsync -a --checksum --partial "$(rsrc "$name")" "$dest/$name/"
       verify "$name" || { echo "Checksum mismatch after re-copy: the source may be corrupt; source NOT deleted"; return 1; }
     fi
-    echo "$rsum" > "$dest/.fetched/$name"
+    echo "$rsum" > "$dest/.fetched/$name"; rm -f "$dest/.fetching/$name"
     echo "OK: $(wc -l < "$dest/$name/SHA256SUMS") files match SHA256SUMS ($(du -sh "$dest/$name" | cut -f1))"
   fi
   if [ "$del" = 1 ]; then

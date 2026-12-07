@@ -48,6 +48,7 @@ class Run:
         self.config = self.meta.get("config") or self.rj.get("config")
         self.crawler = self.meta["crawler"]
         self.rep = self.meta["rep"]
+        self.host = self.rj.get("host") or (self.meta.get("machine") or {}).get("hostname") or "?"   # host that crawled
         self.tz = self.rj.get("tz_offset", 25200)
         self.cache = os.path.join(self.path, "analysis_cache")
         os.makedirs(self.cache, exist_ok=True)

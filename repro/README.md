@@ -59,13 +59,18 @@ the crawler, archives the run with a note and stops the campaign without resetti
   metadata.json, SHA256SUMS
 ```
 
-`fetch_results.sh <host>:<path>/results --all` copies archives to another machine with rsync and verifies the checksums.
+`fetch_results.sh <host>:<path>/results --all --dest results/<host>` copies archives to another machine with rsync
+and verifies the checksums. Use one destination per run machine: archive names do not include the host, and
+`fetch_results.sh` refuses to write into an existing directory that holds a different archive.
 
 ## Analysis
 
 ```
-python3 -I repro/analysis/analyze.py results/kanboard-*-r[1-3]-* --marks 8h,12h --out results/analysis
+python3 -I repro/analysis/analyze.py results/*/kanboard-*-r[1-3]-* --marks 8h,12h --out results/analysis
 ```
+
+The host of each run comes from `run.json`. `analyze.py` stops if the same run is given twice or if two runs share
+a configuration and repetition number (`--allow-duplicate-reps` accepts the latter, e.g. trial runs on two hosts).
 
 Writes `report.md`, `summary.json`, figures and CSV files with: covered PHP lines (Xdebug value > 0, with and without
 `vendor/`), line overlap between configurations, Welch's t-test, successful form submissions (a POST followed by a

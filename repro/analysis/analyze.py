@@ -11,7 +11,7 @@ Each run is computed from its archive; the slow part (reading coverage) is cache
 Across runs: mean ± standard deviation (n-1); Welch's t-test when each side has >= 2 runs; the line split (R2)
 is computed both on the union of runs and as the mean over run pairs.
 """
-import argparse, csv, itertools, json, os, re, statistics, sys, time
+import argparse, collections, csv, itertools, json, os, re, statistics, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -147,6 +147,8 @@ def main():
     ap.add_argument("--step", type=float, default=10)
     ap.add_argument("--window", type=int, default=1)
     ap.add_argument("--out")
+    ap.add_argument("--allow-duplicate-reps", action="store_true",
+                    help="accept several runs with the same config and rep (e.g. trial runs on two hosts)")
     args = ap.parse_args()
 
     runs = [R.Run(p) for p in args.runs]
@@ -154,6 +156,25 @@ def main():
     if len(apps) != 1:
         raise SystemExit(f"All runs must be for the same app, got: {apps}")
     app = apps.pop()
+    # The same run given twice (e.g. fetched into two directories) would be counted twice
+    seen = {}
+    for r in runs:
+        k = (r.host, r.rj.get("start_epoch"))
+        if k in seen:
+            raise SystemExit(f"Same run given twice: {seen[k]} and {r.path}")
+        seen[k] = r.path
+    dup = collections.defaultdict(list)
+    for r in runs:
+        dup[(r.config, r.rep)].append(f"{r.path} ({r.host})")
+    dup = {k: v for k, v in dup.items() if len(v) > 1}
+    if dup and not args.allow_duplicate_reps:
+        raise SystemExit("Several runs with the same config and rep:\n" + "\n".join(
+            f"  {c} r{n}: " + ", ".join(v) for (c, n), v in dup.items()) + "\nUse --allow-duplicate-reps if intended.")
+    names = collections.Counter(r.name for r in runs)
+    for r in runs:
+        if names[r.name] > 1:
+            # keeps report rows and summary.json keys distinct
+            r.name = f"{r.name}@{r.host}-{time.strftime('%H%M', time.gmtime(r.rj.get('start_epoch') or 0))}UTC"
     runs.sort(key=lambda r: (ORDER.index(r.config) if r.config in ORDER else 9, r.rep))
     groups = {c: [r for r in runs if r.config == c] for c in ORDER if any(r.config == c for r in runs)}
     marks = [parse_mark(m) for m in args.marks.split(",")]
@@ -164,13 +185,14 @@ def main():
     for r in runs:
         r.coverage()
 
-    S = {"app": app, "marks": [mark_name(m) for m in marks], "runs": {}}
+    S = {"app": app, "marks": [mark_name(m) for m in marks],
+         "runs": {r.name: {"host": r.host, "config": r.config, "rep": r.rep, "path": r.path} for r in runs}}
     rep = [f"# Kết quả phân tích — {app}", "",
            f"Tạo lúc {time.strftime('%Y-%m-%d %H:%M')} bằng `repro/analysis/analyze.py`. Mốc tính từ request đầu tiên "
            f"của mỗi lượt; lượt ngắn hơn mốc thì không tính ở mốc đó.", ""]
     rep += ["## Các lượt", "", md_table(
-        ["lượt", "cấu hình", "lần", "bắt đầu (giờ VN)", "thời lượng crawl", "file coverage", "ghi chú / thiếu dữ liệu"],
-        [[r.name, LABEL.get(r.config, r.config), r.rep, (r.meta["times"]["start"] or {}).get("vn", "")[:16],
+        ["lượt", "máy", "cấu hình", "lần", "bắt đầu (giờ VN)", "thời lượng crawl", "file coverage", "ghi chú / thiếu dữ liệu"],
+        [[r.name, r.host, LABEL.get(r.config, r.config), r.rep, (r.meta["times"]["start"] or {}).get("vn", "")[:16],
           f"{r.length_s / 3600:.2f} h", r.coverage()["n_files"],
           "; ".join(([r.meta["incidents"].get("note")] if r.meta["incidents"].get("note") else []) +
                     r.meta.get("data_missing", []))[:300]] for r in runs]), ""]
